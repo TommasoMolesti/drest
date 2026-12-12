@@ -1,0 +1,83 @@
+# Milestone 0: Workshop
+
+**Status:** planned, not started.
+
+## Goal
+
+Build the place where agents work before they build anything else: rules they follow, a path from issue to merged change, a CI that says no, and the first version of the contract between the simulator and the visualizer.
+
+At the end of this milestone, Drest still stores nothing. What exists is a workshop where an agent can take an issue and deliver a checked change without a human reading the code.
+
+## Deliverables
+
+### 1. Agent guidelines
+
+- [ ] `AGENTS.md` at the root: the rules every agent follows. `CLAUDE.md` only points to it.
+- [ ] Ownership rule: the human owns `docs/` (specs, decisions, invariants) and the oracles; agents may propose changes there only in a separate PR that the human approves.
+- [ ] Determinism rules, enforced from day one even before the simulator exists:
+  - no wall-clock time (`std::time::SystemTime`, `Instant`) outside a `Clock` interface;
+  - no threads, async runtimes or OS randomness outside interfaces the simulator can replace;
+  - no iteration over `HashMap`/`HashSet` where order can leak into behaviour (use `BTreeMap` or a seeded hasher);
+  - all I/O (network, disk) goes through traits.
+- [ ] Code rules: `cargo fmt`, `cargo clippy -- -D warnings`, no `unsafe` without a decision record, every change ships with tests.
+- [ ] Commit rules: Conventional Commits in English (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`, `ci:`), optional scope such as `feat(storage):`.
+- [ ] Agent log rule: when an agent's mistake is caught by CI, review or the simulator, it is recorded in `docs/agent-log.md` (what went wrong, how it was caught, what rule changed).
+
+### 2. Issue-to-merge workflow
+
+- [ ] Issue template with: context, specification, acceptance criteria, oracle (which test or invariant proves it), out of scope.
+- [ ] Pull request template with: summary in plain language, how it was tested, link to the issue, risks.
+- [ ] Flow written down in `docs/workflow.md`: issue → agent branch → PR → CI → reviewer agent → merge.
+- [ ] A trivial first issue closed end to end through the flow, as a test of the flow itself.
+
+### 3. Repository skeleton
+
+- [ ] Cargo workspace with pinned toolchain (`rust-toolchain.toml`).
+- [ ] Planned crates (only empty skeletons in this milestone):
+  - `drest-core`: key-value state machine and shared types;
+  - `drest-storage`: LSM-tree storage engine;
+  - `drest-raft`: consensus;
+  - `drest-sim`: deterministic simulator and fault injection;
+  - `drest-wasm`: WebAssembly bindings for the visualizer.
+- [ ] `web/`: the visualizer (TypeScript).
+
+### 4. CI
+
+- [ ] GitHub Actions on every push and PR: format check, clippy, tests, WebAssembly build, visualizer build.
+- [ ] `main` protected: merge only with CI green.
+- [ ] Later milestones add simulation runs over many seeds; the CI layout leaves room for it.
+
+### 5. Trace format, version 0
+
+The trace is the contract between the simulator and the visualizer. It must be defined before either side grows.
+
+- [ ] Specified in `docs/trace-format.md`.
+- [ ] One event per line, each with: simulated time, node id, event kind, payload.
+- [ ] First event kinds: node started, node crashed, node restarted, message sent, message delivered, message dropped, state changed (follower, candidate, leader), client request, client response.
+- [ ] Versioned from the start (`"version": 0` in the header), so old traces stay readable.
+- [ ] A hand-written sample trace in `web/fixtures/` showing an election.
+
+### 6. Visualizer skeleton
+
+- [ ] Loads the sample trace and replays it: nodes as circles, messages as moving dots, a timeline with play, pause and step.
+- [ ] No simulator inside yet: live WebAssembly comes with milestone 3.
+- [ ] Builds in CI and can be published as a static page.
+
+## Done when
+
+- [ ] CI is green on `main` and blocks a deliberately broken PR.
+- [ ] An agent has taken one issue from the template to a merged PR following `docs/workflow.md`.
+- [ ] The visualizer replays the sample trace in a browser.
+- [ ] The open questions below have an answer or a date.
+
+## Open questions
+
+| Question | Options | Notes |
+| --- | --- | --- |
+| License | MIT, Apache-2.0, or both (the Rust default) | Needed before the repository is shared |
+| Who merges | Human clicks merge after CI and reviewer agent; or the agent merges when everything is green | The human does not read code: the gate is CI plus the PR summary |
+| Where agents run | Local Claude Code sessions, cloud sessions, a GitHub Action, or a mix | Affects cost and how work runs while the human is away |
+| Budget and time | Hours per week, monthly spend on agents | Decides the pace of the roadmap |
+| Visualizer stack | Plain TypeScript with canvas or SVG, or a small framework (Svelte, React) | Keep it small; the engine is the WebAssembly part |
+| Trace encoding | JSON lines (readable) or binary (compact) | JSON lines first; revisit if traces get too large |
+| Repository visibility | Public now or public at milestone 3 | Public early shows the process; later shows a working result |

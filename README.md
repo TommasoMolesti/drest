@@ -17,13 +17,7 @@ Drest is an experiment in agent-driven engineering. A human owns the specificati
 
 ## Roadmap
 
-0. Workshop: agent guidelines, issue-to-merge workflow, CI, simulation trace format, visualizer skeleton.
-1. Single node, in memory (`put`, `get`, `delete`).
-2. Single node on disk with an LSM-tree, plus crash tests.
-3. Deterministic simulator: simulated network, clock and disk.
-4. Raft: leader election and log replication, checked by invariants.
-5. Full Raft: snapshots, membership changes, linearizable reads verified by a checker.
-6. Showcase: write-ups and a public visualizer.
+From the workshop (milestone 0) to Raft with snapshots and membership changes (milestone 5) and a public showcase (milestone 6). See [`docs/roadmap.md`](docs/roadmap.md), the current milestone in [`docs/milestones/`](docs/milestones/) and the decisions taken so far in [`docs/decisions/`](docs/decisions/).
 
 ## Tech
 
