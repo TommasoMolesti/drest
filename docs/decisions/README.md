@@ -9,3 +9,4 @@ One file per decision that is expensive to reverse. Each record says what was de
 | [0003](0003-simulator-before-raft.md) | Deterministic simulator before Raft | 2026-12-12 | Accepted |
 | [0004](0004-visualizer-from-day-one.md) | Visualizer from day one | 2026-12-12 | Accepted |
 | [0005](0005-name.md) | Name: Drest | 2026-12-12 | Accepted |
+| [0006](0006-license.md) | License: MIT or Apache-2.0 | 2026-12-13 | Accepted |

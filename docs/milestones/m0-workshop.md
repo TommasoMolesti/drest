@@ -45,7 +45,8 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 
 Modern, but only what a serious project actually needs.
 
-- [ ] `LICENSE` file(s) and the license in `Cargo.toml`.
+- [x] `LICENSE-MIT` and `LICENSE-APACHE` ([decision 0006](../decisions/0006-license.md)).
+- [ ] `license = "MIT OR Apache-2.0"` in every `Cargo.toml`.
 - [ ] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
 - [ ] Issue and PR templates in `.github/` (see section 2).
 - [ ] README badges for CI and license once CI exists.
@@ -84,7 +85,6 @@ The trace is the contract between the simulator and the visualizer. It must be d
 
 | Question | Options | Notes |
 | --- | --- | --- |
-| License | MIT, Apache-2.0, or both (the Rust default) | Needed before the repository is shared |
 | Who merges | Human clicks merge after CI and reviewer agent; or the agent merges when everything is green | The human does not read code: the gate is CI plus the PR summary |
 | Where agents run | Local Claude Code sessions, cloud sessions, a GitHub Action, or a mix | Affects cost and how work runs while the human is away |
 | Budget and time | Hours per week, monthly spend on agents | Decides the pace of the roadmap |
