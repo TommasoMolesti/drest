@@ -41,6 +41,16 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
   - `drest-wasm`: WebAssembly bindings for the visualizer.
 - [ ] `web/`: the visualizer (TypeScript).
 
+### 3b. Open source essentials
+
+Modern, but only what a serious project actually needs.
+
+- [ ] `LICENSE` file(s) and the license in `Cargo.toml`.
+- [ ] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
+- [ ] Issue and PR templates in `.github/` (see section 2).
+- [ ] README badges for CI and license once CI exists.
+- [ ] Nothing else until there is a reason (no code of conduct, security policy or changelog before there are users).
+
 ### 4. CI
 
 - [ ] GitHub Actions on every push and PR: format check, clippy, tests, WebAssembly build, visualizer build.
