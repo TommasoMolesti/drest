@@ -13,6 +13,7 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 ### 1. Agent guidelines
 
 - [ ] `AGENTS.md` at the root: the rules every agent follows. `CLAUDE.md` only points to it.
+- [ ] Standards rule: always use the most common convention of the ecosystem (Cargo layout, rustfmt and clippy defaults, Conventional Commits, Nygard ADRs, GitHub templates) unless an ADR explains why not.
 - [ ] Ownership rule: the human owns `docs/` (specs, decisions, invariants) and the oracles; agents may propose changes there only in a separate PR that the human approves.
 - [ ] Determinism rules, enforced from day one even before the simulator exists:
   - no wall-clock time (`std::time::SystemTime`, `Instant`) outside a `Clock` interface;
@@ -45,7 +46,7 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 
 Modern, but only what a serious project actually needs.
 
-- [x] `LICENSE-MIT` and `LICENSE-APACHE` ([decision 0006](../decisions/0006-license.md)).
+- [x] `LICENSE-MIT` and `LICENSE-APACHE` ([ADR 7](../adr/0007-license-under-mit-or-apache-2.md)).
 - [ ] `license = "MIT OR Apache-2.0"` in every `Cargo.toml`.
 - [ ] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
 - [ ] Issue and PR templates in `.github/` (see section 2).

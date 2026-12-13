@@ -14,7 +14,7 @@ The simulator comes **before** Raft: agents must never write consensus code with
 | 5 | Raft, complete | Snapshots, membership changes, linearizable reads | The cluster grows and shrinks while serving traffic | A linearizability checker over the recorded client history |
 | 6 | Showcase | Public visualizer, write-ups, case study | Anyone can open the page, pick a seed and break the cluster | People understand it |
 
-Milestone details live in [`milestones/`](milestones/). Decisions live in [`decisions/`](decisions/).
+Milestone details live in [`milestones/`](milestones/). Architecture decision records live in [`adr/`](adr/).
 
 ## Later, if it is still fun
 
