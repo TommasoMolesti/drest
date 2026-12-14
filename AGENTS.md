@@ -36,6 +36,7 @@ Drest will run inside a deterministic simulator ([ADR 4](docs/adr/0004-build-the
 ## Commits and pull requests
 
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) in English: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `ci:`, `chore:`, with an optional scope such as `feat(storage):`.
+- Every commit is signed off and cryptographically signed: `git commit -s -S`. The sign-off (`Signed-off-by:`) certifies the [Developer Certificate of Origin](https://developercertificate.org/); the signature makes the commit show as verified on GitHub.
 - Pull requests use the template and start with a plain-language summary: the maintainer does not read code, so the summary is what gets reviewed.
 
 ## Agent log

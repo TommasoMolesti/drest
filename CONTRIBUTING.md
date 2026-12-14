@@ -13,7 +13,8 @@ Open an issue using one of the templates. For a bug, include the seed and the co
 1. Open or pick an issue first, so the change is agreed before it is written.
 2. Follow the rules in [`AGENTS.md`](AGENTS.md); they apply to humans too.
 3. Keep the pull request small and fill in the template.
-4. Make sure `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test --all` pass.
+4. Sign off and sign every commit with `git commit -s -S`. By signing off you certify the [Developer Certificate of Origin](https://developercertificate.org/).
+5. Make sure `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test --all` pass.
 
 The full flow, including review, is described in [`docs/workflow.md`](docs/workflow.md).
 
