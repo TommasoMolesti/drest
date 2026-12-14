@@ -3,8 +3,9 @@
 //! Every change is first appended to the write-ahead log and synced, then
 //! applied to the memtable, an ordered map in memory. When the memtable is
 //! full it is written out as an SSTable, the manifest is updated to list
-//! it, and a new log is started. Reads check the memtable, then the
-//! SSTables from newest to oldest.
+//! it, and a new log is started. When there are four SSTables they are
+//! compacted into one. Reads check the memtable, then the SSTables from
+//! newest to oldest.
 //!
 //! Files on the disk: `NNNNNN.log` logs, `NNNNNN.sst` SSTables (both
 //! numbered from one shared counter) and `MANIFEST`.
@@ -20,6 +21,9 @@ use crate::{Disk, Storage, StorageError};
 
 const LOG_SUFFIX: &str = ".log";
 const TABLE_SUFFIX: &str = ".sst";
+
+/// Number of SSTables that triggers a compaction.
+const COMPACTION_TRIGGER: usize = 4;
 
 fn log_name(number: u64) -> String {
     format!("{number:06}{LOG_SUFFIX}")
@@ -77,6 +81,7 @@ pub struct LsmStorage<D> {
     tables: Vec<(u64, Table)>,
     log: u64,
     next_file: u64,
+    compactions: u64,
     failed: bool,
 }
 
@@ -182,6 +187,7 @@ impl<D: Disk> LsmStorage<D> {
             tables,
             log,
             next_file,
+            compactions: 0,
             failed: false,
         })
     }
@@ -201,9 +207,15 @@ impl<D: Disk> LsmStorage<D> {
         self.tables.len()
     }
 
-    /// Logs a change, applies it to the memtable, and flushes the memtable
-    /// if it is full. If the flush fails the change is still durable, but
-    /// the error is returned and the engine refuses further writes.
+    /// Number of compactions since this engine was opened.
+    pub fn compaction_count(&self) -> u64 {
+        self.compactions
+    }
+
+    /// Logs a change, applies it to the memtable, flushes the memtable if it
+    /// is full, and compacts if there are enough SSTables. If the flush or
+    /// the compaction fails the change is still durable, but the error is
+    /// returned and the engine refuses further writes.
     fn write(&mut self, key: Vec<u8>, entry: Entry) -> Result<(), StorageError> {
         if self.failed {
             return Err(StorageError::new(
@@ -227,11 +239,56 @@ impl<D: Disk> LsmStorage<D> {
         self.memtable.insert(key, entry);
         self.memtable_bytes += record.len();
 
-        if self.memtable_bytes >= self.options.memtable_limit
-            && let Err(error) = self.flush()
-        {
-            self.failed = true;
-            return Err(error);
+        if self.memtable_bytes >= self.options.memtable_limit {
+            let result = self.flush().and_then(|()| {
+                if self.tables.len() >= COMPACTION_TRIGGER {
+                    self.compact()
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = result {
+                self.failed = true;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Merges every SSTable into one. Only the newest version of each key
+    /// is kept, and tombstones are dropped, since no older table remains
+    /// for them to hide anything in. Runs in the calling thread.
+    ///
+    /// As with a flush, the new table is synced before the manifest names
+    /// it, and the old tables are deleted only after the new manifest is in
+    /// place; a crash in between leaves files that open removes.
+    fn compact(&mut self) -> Result<(), StorageError> {
+        let mut merged = BTreeMap::new();
+        for (_, table) in &self.tables {
+            for (key, entry) in table.entries(&mut self.disk)? {
+                merged.insert(key, entry);
+            }
+        }
+        merged.retain(|_, entry| entry.is_some());
+
+        let table_number = self.next_file;
+        self.next_file += 1;
+        let name = table_name(table_number);
+        self.disk.create(&name)?;
+        self.disk.append(&name, &sstable::build(&merged))?;
+        self.disk.sync(&name)?;
+        Manifest {
+            next_file: self.next_file,
+            log: self.log,
+            tables: vec![table_number],
+        }
+        .write(&mut self.disk)?;
+
+        let table = Table::open(&mut self.disk, &name)?;
+        let old = mem::replace(&mut self.tables, vec![(table_number, table)]);
+        self.compactions += 1;
+        for (number, _) in old {
+            self.disk.delete(&table_name(number))?;
         }
         Ok(())
     }
@@ -406,15 +463,16 @@ mod tests {
             storage.put(vec![b'k', i], vec![i; 10]).unwrap();
         }
         assert!(storage.delete(&[b'k', 0]).unwrap());
-        assert!(
-            storage.table_count() >= 5,
-            "{} tables",
-            storage.table_count()
-        );
+        assert!(storage.table_count() >= 1);
         let files = storage.disk_mut().list().unwrap();
         assert_eq!(
             files.iter().filter(|name| name.ends_with(".log")).count(),
             1,
+            "{files:?}"
+        );
+        assert_eq!(
+            files.iter().filter(|name| name.ends_with(".sst")).count(),
+            storage.table_count(),
             "{files:?}"
         );
         assert!(files.contains(&"MANIFEST".to_string()));
@@ -440,6 +498,42 @@ mod tests {
         }
         assert_eq!(storage.get(b"x").unwrap(), None);
         assert!(!storage.delete(b"x").unwrap());
+    }
+
+    #[test]
+    fn compacts_four_tables_into_one() {
+        let mut storage = LsmStorage::open_with(MemDisk::new(), small()).unwrap();
+        storage.put(b"gone".to_vec(), b"1".to_vec()).unwrap();
+        storage.put(b"kept".to_vec(), b"old".to_vec()).unwrap();
+        while storage.table_count() < 2 {
+            storage.put(b"filler".to_vec(), vec![1; 50]).unwrap();
+        }
+        assert!(storage.delete(b"gone").unwrap());
+        storage.put(b"kept".to_vec(), b"new".to_vec()).unwrap();
+        while storage.compaction_count() == 0 {
+            assert!(storage.table_count() < COMPACTION_TRIGGER);
+            storage.put(b"filler".to_vec(), vec![2; 50]).unwrap();
+        }
+        assert_eq!(storage.table_count(), 1);
+        let ssts = |storage: &mut LsmStorage<MemDisk>| {
+            let files = storage.disk_mut().list().unwrap();
+            files
+                .into_iter()
+                .filter(|name| name.ends_with(".sst"))
+                .count()
+        };
+        assert_eq!(ssts(&mut storage), 1, "old tables are deleted");
+
+        // The merged table holds the newest values and no tombstones.
+        let (_, table) = &storage.tables[0];
+        let entries = table.entries(&mut storage.disk).unwrap();
+        assert!(entries.iter().all(|(_, entry)| entry.is_some()));
+        assert!(!entries.iter().any(|(key, _)| key == b"gone"));
+
+        let mut storage = LsmStorage::open_with(storage.into_disk(), small()).unwrap();
+        assert_eq!(storage.get(b"gone").unwrap(), None);
+        assert_eq!(storage.get(b"kept").unwrap(), Some(b"new".to_vec()));
+        assert_eq!(storage.get(b"filler").unwrap(), Some(vec![2; 50]));
     }
 
     #[test]

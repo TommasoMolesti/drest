@@ -5,15 +5,17 @@
 //! Two kinds of crash: a power failure loses what was not synced; a process
 //! death keeps everything in the operating system's cache, and a power
 //! failure may follow later. Failures are injected inside writes, inside
-//! flushes to SSTables (the memtable is a few hundred bytes) and inside
-//! opens, including the very first open.
+//! flushes to SSTables and compactions (the memtable is a few hundred
+//! bytes, so both happen every few writes) and inside opens, including the
+//! very first open. A second test crashes at every single disk operation of
+//! one write that triggers both a flush and a compaction.
 //!
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
 mod common;
 
 use common::{KEYS, Model, Op, assert_matches, keep_unsynced, op, options};
-use drest_storage::{LsmStorage, MemDisk, Storage};
+use drest_storage::{Disk, LsmStorage, MemDisk, Storage};
 use proptest::prelude::*;
 
 #[derive(Debug, Clone, Copy)]
@@ -51,7 +53,7 @@ fn restart() -> impl Strategy<Value = Restart> {
         3 => any::<u64>().prop_map(|seed| CrashKind::Power { seed }),
         1 => Just(CrashKind::Process),
     ];
-    (kind, prop::option::weighted(0.3, 0..16u64)).prop_map(|(kind, open_fails_after)| Restart {
+    (kind, prop::option::weighted(0.3, 0..32u64)).prop_map(|(kind, open_fails_after)| Restart {
         kind,
         open_fails_after,
     })
@@ -61,7 +63,7 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         20 => op().prop_map(Step::Op),
         2 => restart().prop_map(Step::Crash),
-        2 => (0..16u64, restart()).prop_map(|(ops, restart)| Step::FailAfter { ops, restart }),
+        2 => (0..32u64, restart()).prop_map(|(ops, restart)| Step::FailAfter { ops, restart }),
     ]
 }
 
@@ -118,7 +120,7 @@ proptest! {
 
     #[test]
     fn acknowledged_writes_survive_crashes(
-        first_open_fails_after in prop::option::weighted(0.3, 0..16u64),
+        first_open_fails_after in prop::option::weighted(0.3, 0..32u64),
         steps in prop::collection::vec(step(), 0..=300),
     ) {
         let mut storage = open(MemDisk::new(), first_open_fails_after);
@@ -169,4 +171,108 @@ proptest! {
         storage = crash_and_check(storage, &mut model, None, power_failure);
         drop(storage);
     }
+}
+
+/// Every point where a crash can hit a write that triggers a flush and a
+/// compaction, with each kind of crash: power failure keeping none or all of
+/// the unsynced bytes, and process death.
+#[test]
+fn a_crash_at_every_step_of_a_compaction_keeps_acknowledged_writes() {
+    // Three tables, and a memtable one write away from a flush. Some keys
+    // are deleted along the way, so the tables hold tombstones that hide
+    // values in older tables, and the compaction must drop both.
+    let mut base = MemDisk::new();
+    let mut model = Model::new();
+    let mut storage = LsmStorage::open_with(&mut base, options()).unwrap();
+    let mut deleted = 0;
+    let mut i = 0u8;
+    loop {
+        let key = KEYS[usize::from(i) % KEYS.len()];
+        let value = vec![i; 40];
+        if i % 4 == 2 && model.contains_key(key) {
+            assert!(storage.delete(key).unwrap());
+            model.remove(key);
+            deleted += 1;
+            i = i.wrapping_add(1);
+            continue;
+        }
+        let tables_before = storage.table_count();
+        let mut probe = storage.disk_mut().clone();
+        // Stop before the write that would make the fourth table.
+        if tables_before == 3 {
+            let mut copy = LsmStorage::open_with(&mut probe, options()).unwrap();
+            copy.put(key.to_vec(), value.clone()).unwrap();
+            if copy.compaction_count() > 0 {
+                break;
+            }
+        }
+        storage.put(key.to_vec(), value.clone()).unwrap();
+        model.insert(key.to_vec(), value);
+        i = i.wrapping_add(1);
+    }
+    assert!(deleted >= 3, "only {deleted} deletes before the compaction");
+    assert!(
+        model.len() < KEYS.len(),
+        "some key must be deleted when the compaction runs"
+    );
+    drop(storage);
+
+    let key = KEYS[usize::from(i) % KEYS.len()];
+    let new = vec![i; 40];
+    let mut steps = 0;
+    for ops in 0.. {
+        let mut finished = false;
+        for kind in 0..3 {
+            let mut disk = base.clone();
+            let mut storage = LsmStorage::open_with(&mut disk, options()).unwrap();
+            storage.disk_mut().fail_after(Some(ops));
+            let result = storage.put(key.to_vec(), new.clone());
+            finished = result.is_ok();
+            if finished {
+                assert_eq!(storage.compaction_count(), 1);
+            }
+            drop(storage);
+            match kind {
+                0 => disk.crash(|_| 0),
+                1 => disk.crash(|unsynced| unsynced),
+                _ => disk.restart_process(),
+            }
+            let mut storage =
+                LsmStorage::open_with(&mut disk, options()).expect("open after a crash");
+            for check in KEYS {
+                let actual = storage.get(check).unwrap();
+                if *check == key {
+                    let old = model.get(key).cloned();
+                    assert!(
+                        actual == old || actual == Some(new.clone()),
+                        "crash after {ops} operations, kind {kind}: {actual:?}"
+                    );
+                    if finished {
+                        assert_eq!(actual, Some(new.clone()), "an acknowledged write was lost");
+                    }
+                } else {
+                    assert_eq!(
+                        actual,
+                        model.get(*check).cloned(),
+                        "key {check:?}, crash after {ops} operations, kind {kind}"
+                    );
+                }
+            }
+            let files = storage.disk_mut().list().unwrap();
+            let tables = files.iter().filter(|name| name.ends_with(".sst")).count();
+            assert_eq!(
+                tables,
+                storage.table_count(),
+                "no orphan tables after open: {files:?}"
+            );
+        }
+        steps = ops;
+        if finished {
+            break;
+        }
+    }
+    assert!(
+        steps > 15,
+        "the write went through only {steps} disk operations"
+    );
 }
