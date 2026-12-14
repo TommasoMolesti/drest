@@ -1,0 +1,13 @@
+# Determinism rules from AGENTS.md, enforced by `cargo clippy -- -D warnings`.
+# Test code that really needs one of these allows it explicitly, with a reason.
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "iteration order is random; use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "iteration order is random; use BTreeSet" },
+    { path = "std::time::Instant", reason = "real time breaks determinism; use the simulated clock" },
+    { path = "std::time::SystemTime", reason = "real time breaks determinism; use the simulated clock" },
+]
+
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "threads break determinism; the simulator runs everything on one thread" },
+]

@@ -1,0 +1,2 @@
+# Traces are compared byte for byte, so their line endings must never change.
+*.jsonl text eol=lf

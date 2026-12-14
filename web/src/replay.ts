@@ -90,6 +90,9 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
 }
 
 function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
+  if (event.node === undefined) {
+    return
+  }
   const node = nodes.get(event.node)
   if (!node) {
     return
@@ -140,7 +143,7 @@ export function describe(event: TraceEvent): string {
     case 'node_started':
       return `node ${event.node} started`
     case 'node_crashed':
-      return `node ${event.node} crashed`
+      return `node ${event.node} ${event.power_loss ? 'lost power' : 'crashed'}`
     case 'node_restarted':
       return `node ${event.node} restarted`
     case 'message_sent':
@@ -155,5 +158,13 @@ export function describe(event: TraceEvent): string {
       return `client → ${event.node}: ${event.op} ${event.key}${event.value === undefined ? '' : ` = ${event.value}`}`
     case 'client_response':
       return `${event.node} → client: ${event.ok ? 'ok' : 'error'}${event.value == null ? '' : ` ${event.value}`}`
+    case 'network_partitioned':
+      return `network split: ${event.groups.map((group) => `{${group.join(', ')}}`).join(' | ')}`
+    case 'network_healed':
+      return 'network healed'
+    case 'violation':
+      return `violation: ${event.description}`
+    default:
+      return 'unknown event'
   }
 }

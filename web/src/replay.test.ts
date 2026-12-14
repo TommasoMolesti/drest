@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { NOMINAL_TRIP_MS, endTime, eventTimes, snapshotAt } from './replay'
+import { NOMINAL_TRIP_MS, describe as describeEvent, endTime, eventTimes, snapshotAt } from './replay'
 import { parseTrace, TraceError } from './trace'
 import electionTrace from '../public/traces/election.jsonl?raw'
+import simulatorTrace from '../../crates/drest-sim/tests/reference/seed-42.jsonl?raw'
 
-const HEADER = '{"format":"drest-trace","version":0,"nodes":[1,2],"seed":null}'
+const HEADER = '{"format":"drest-trace","version":1,"nodes":[1,2],"seed":null}'
 
 function trace(...events: object[]) {
   return parseTrace([HEADER, ...events.map((event) => JSON.stringify(event))].join('\n'))
@@ -25,8 +26,8 @@ describe('parseTrace', () => {
   })
 
   it('rejects an unknown version', () => {
-    expect(() => parseTrace('{"format":"drest-trace","version":1,"nodes":[],"seed":null}')).toThrow(
-      /Unsupported trace version 1/,
+    expect(() => parseTrace('{"format":"drest-trace","version":0,"nodes":[],"seed":null}')).toThrow(
+      /Unsupported trace version 0/,
     )
   })
 
@@ -86,6 +87,25 @@ describe('snapshotAt', () => {
     expect(snapshotAt(parsed, 3).nodes[0]).toEqual({ id: 1, up: true, role: 'follower', term: 3 })
   })
 
+  it('replays cluster events, which have no node, without touching the nodes', () => {
+    const parsed = trace(
+      { t: 0, kind: 'node_started', node: 1 },
+      { t: 1, kind: 'network_partitioned', groups: [[1], [2]] },
+      { t: 2, kind: 'network_healed' },
+      { t: 3, kind: 'violation', description: 'lost write: get x' },
+      { t: 4, kind: 'node_crashed', node: 1, power_loss: true },
+    )
+    expect(snapshotAt(parsed, 3).nodes[0]).toMatchObject({ up: true })
+    expect(snapshotAt(parsed, 4).nodes[0]).toMatchObject({ up: false })
+    expect(parsed.events.map(describeEvent)).toEqual([
+      'node 1 started',
+      'network split: {1} | {2}',
+      'network healed',
+      'violation: lost write: get x',
+      'node 1 lost power',
+    ])
+  })
+
   it('lists only the events up to the given time', () => {
     const parsed = trace({ t: 0, kind: 'node_started', node: 1 }, { t: 7, kind: 'node_started', node: 2 })
     expect(snapshotAt(parsed, 6).past).toHaveLength(1)
@@ -109,5 +129,16 @@ describe('sample election trace', () => {
       const terms = leaders.map((node) => node.term)
       expect(new Set(terms).size).toBe(terms.length)
     }
+  })
+})
+
+describe('reference trace of the simulator, seed 42', () => {
+  const parsed = parseTrace(simulatorTrace)
+
+  it('is read, with every node up and every message finished or in flight', () => {
+    expect(parsed.header).toEqual({ format: 'drest-trace', version: 1, nodes: [1, 2, 3], seed: 42 })
+    const end = snapshotAt(parsed, endTime(parsed))
+    expect(end.nodes.every((node) => node.up)).toBe(true)
+    expect(parsed.events.every((event) => describeEvent(event) !== 'unknown event')).toBe(true)
   })
 })

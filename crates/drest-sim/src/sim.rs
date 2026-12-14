@@ -1,0 +1,620 @@
+//! The scheduler: runs a cluster, its network and its clients from a seed.
+
+use std::collections::BTreeMap;
+
+use drest_core::{Command, Context, Error, Message, Node, NodeId, RequestId, Response, TimerId};
+
+use crate::disk::SimDisk;
+use crate::history::{History, Stamp, Violation};
+use crate::rng::{MAX_SEED, Rng};
+use crate::trace::{Event, TraceWriter};
+
+/// The settings of a run. Every field has a default; see [`Config::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// Decides every random choice of the run.
+    pub seed: u64,
+    /// Number of nodes, with ids from 1 to `nodes`.
+    pub nodes: u64,
+    /// The run stops after this many simulated milliseconds.
+    pub duration: u64,
+    /// Number of simulated clients.
+    pub clients: u64,
+    /// Clients use keys `k0` to `k{keys - 1}`.
+    pub keys: u64,
+    /// Shortest time a message takes, in milliseconds.
+    pub min_delay: u64,
+    /// Longest time a message takes, in milliseconds.
+    pub max_delay: u64,
+    /// Chance that the network loses a message between nodes, in
+    /// millionths.
+    pub drop_per_million: u64,
+    /// How long a client waits for an answer before it tries the next node.
+    /// Must be longer than `2 * max_delay`; see [`Config::validate`].
+    pub client_timeout: u64,
+    /// Shortest pause of a client between two operations.
+    pub min_think: u64,
+    /// Longest pause of a client between two operations.
+    pub max_think: u64,
+    /// Whether to record a trace.
+    pub trace: bool,
+}
+
+impl Config {
+    /// Default settings for `seed`: 3 nodes, 3 clients, 5 keys, 10 simulated
+    /// seconds, messages taking 1 to 10 ms, 1% of them lost, clients
+    /// waiting 100 ms for an answer and pausing 5 to 30 ms between
+    /// operations, no trace.
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            nodes: 3,
+            duration: 10_000,
+            clients: 3,
+            keys: 5,
+            min_delay: 1,
+            max_delay: 10,
+            drop_per_million: 10_000,
+            client_timeout: 100,
+            min_think: 5,
+            max_think: 30,
+            trace: false,
+        }
+    }
+
+    /// Turns every fault off: no message is lost.
+    pub fn without_faults(mut self) -> Self {
+        self.drop_per_million = 0;
+        self
+    }
+
+    /// Checks that the settings make sense.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.seed > MAX_SEED {
+            return Err(format!("the seed must be at most {MAX_SEED}"));
+        }
+        if self.nodes == 0 {
+            return Err("there must be at least one node".into());
+        }
+        if self.keys == 0 {
+            return Err("there must be at least one key".into());
+        }
+        if self.min_delay > self.max_delay || self.min_think > self.max_think {
+            return Err("a minimum is larger than its maximum".into());
+        }
+        if self.drop_per_million > 1_000_000 {
+            return Err("a probability is above one million per million".into());
+        }
+        // A request the client gave up on must reach its node before the
+        // retry is sent, or it could take effect after the operation was
+        // answered, and the checker would rightly call that a lost write.
+        if self.client_timeout <= self.max_delay.saturating_mul(2) {
+            return Err("the client timeout must be longer than two message delays".into());
+        }
+        Ok(())
+    }
+}
+
+/// Counts of what happened in a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Messages sent between nodes.
+    pub messages_sent: u64,
+    /// Messages lost by the network or sent to a node that was down.
+    pub messages_dropped: u64,
+    /// Requests sent by clients, retries included.
+    pub requests: u64,
+    /// Operations that received an answer.
+    pub operations_completed: u64,
+}
+
+/// The outcome of a run.
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// The seed of the run.
+    pub seed: u64,
+    /// What the checker found, in order.
+    pub violations: Vec<Violation>,
+    /// The trace, if [`Config::trace`] was set.
+    pub trace: Option<String>,
+    /// Counts of what happened.
+    pub stats: Stats,
+    /// Every client operation.
+    pub history: History,
+}
+
+/// Runs a cluster with the settings in `config`. `factory` creates node
+/// `id` on its disk.
+///
+/// The same configuration and the same factory always give the same
+/// report, trace included.
+///
+/// # Panics
+///
+/// If [`Config::validate`] rejects `config`.
+pub fn run<N, F>(config: &Config, factory: F) -> Report
+where
+    N: Node,
+    F: FnMut(NodeId, SimDisk) -> N,
+{
+    if let Err(problem) = config.validate() {
+        panic!("invalid simulation settings: {problem}");
+    }
+    Simulation::new(config.clone(), factory).run()
+}
+
+/// Something scheduled to happen.
+enum Step<M> {
+    Start {
+        node: NodeId,
+    },
+    Deliver {
+        id: u64,
+        from: NodeId,
+        to: NodeId,
+        message: M,
+        lost: bool,
+    },
+    Timer {
+        node: NodeId,
+        incarnation: u64,
+        timer: TimerId,
+    },
+    ClientNext {
+        client: usize,
+    },
+    RequestArrives {
+        request: RequestId,
+        node: NodeId,
+        command: Command,
+    },
+    ResponseArrives {
+        client: usize,
+        request: RequestId,
+        node: NodeId,
+        result: Result<Response, Error>,
+    },
+    ClientTimeout {
+        client: usize,
+        request: RequestId,
+    },
+}
+
+struct Slot<N> {
+    node: Option<N>,
+    /// Counts starts, so that timers set before a crash never fire after it.
+    incarnation: u64,
+    disk: SimDisk,
+}
+
+#[derive(Default)]
+struct Client {
+    /// The operation in progress, as an index into the history.
+    operation: Option<usize>,
+    /// How many requests the operation has sent so far.
+    attempts: u64,
+    /// The request the client is waiting for.
+    waiting_for: Option<RequestId>,
+}
+
+/// What a node asked for while it handled an event.
+enum Action<M> {
+    Send(NodeId, M),
+    SetTimer(u64, TimerId),
+    Respond(RequestId, Result<Response, Error>),
+}
+
+struct Ctx<'a, M> {
+    id: NodeId,
+    nodes: &'a [NodeId],
+    now: u64,
+    rng: &'a mut Rng,
+    actions: Vec<Action<M>>,
+}
+
+impl<M: Message> Context<M> for Ctx<'_, M> {
+    fn id(&self) -> NodeId {
+        self.id
+    }
+
+    fn nodes(&self) -> &[NodeId] {
+        self.nodes
+    }
+
+    fn now(&self) -> u64 {
+        self.now
+    }
+
+    fn send(&mut self, to: NodeId, message: M) {
+        self.actions.push(Action::Send(to, message));
+    }
+
+    fn set_timer(&mut self, delay: u64, timer: TimerId) {
+        self.actions.push(Action::SetTimer(delay, timer));
+    }
+
+    fn respond(&mut self, request: RequestId, result: Result<Response, Error>) {
+        self.actions.push(Action::Respond(request, result));
+    }
+
+    fn random(&mut self) -> u64 {
+        self.rng.next_u64()
+    }
+}
+
+struct Simulation<N: Node, F> {
+    config: Config,
+    factory: F,
+    rng: Rng,
+    now: u64,
+    /// Pending steps, ordered by time, then by the order they were
+    /// scheduled.
+    queue: BTreeMap<(u64, u64), Step<N::Message>>,
+    scheduled: u64,
+    processed: u64,
+    node_ids: Vec<NodeId>,
+    slots: Vec<Slot<N>>,
+    clients: Vec<Client>,
+    /// For each request no node has answered yet, the client that sent it
+    /// and the node it was sent to. A request the client gave up on stays
+    /// here, so that a late answer is still recorded in the trace.
+    requests: BTreeMap<RequestId, (usize, NodeId)>,
+    next_message: u64,
+    next_request: u64,
+    next_value: u64,
+    history: History,
+    stats: Stats,
+    trace: Option<TraceWriter>,
+}
+
+impl<N, F> Simulation<N, F>
+where
+    N: Node,
+    F: FnMut(NodeId, SimDisk) -> N,
+{
+    fn new(config: Config, factory: F) -> Self {
+        let node_ids: Vec<NodeId> = (1..=config.nodes).collect();
+        let trace = config
+            .trace
+            .then(|| TraceWriter::new(&node_ids, config.seed));
+        Self {
+            rng: Rng::new(config.seed),
+            now: 0,
+            queue: BTreeMap::new(),
+            scheduled: 0,
+            processed: 0,
+            slots: node_ids
+                .iter()
+                .map(|_| Slot {
+                    node: None,
+                    incarnation: 0,
+                    disk: SimDisk::new(),
+                })
+                .collect(),
+            node_ids,
+            clients: (0..config.clients).map(|_| Client::default()).collect(),
+            requests: BTreeMap::new(),
+            next_message: 1,
+            next_request: 1,
+            next_value: 1,
+            history: History::new(),
+            stats: Stats::default(),
+            trace,
+            factory,
+            config,
+        }
+    }
+
+    fn run(mut self) -> Report {
+        for node in self.node_ids.clone() {
+            self.schedule(0, Step::Start { node });
+        }
+        for client in 0..self.clients.len() {
+            let pause = self.think();
+            self.schedule(pause, Step::ClientNext { client });
+        }
+
+        while let Some(entry) = self.queue.first_entry() {
+            let (time, _) = *entry.key();
+            if time > self.config.duration {
+                break;
+            }
+            let step = entry.remove();
+            self.now = time;
+            self.processed += 1;
+            self.handle(step);
+        }
+
+        Report {
+            seed: self.config.seed,
+            violations: self.history.violations().to_vec(),
+            trace: self.trace.map(TraceWriter::into_text),
+            stats: self.stats,
+            history: self.history,
+        }
+    }
+
+    fn handle(&mut self, step: Step<N::Message>) {
+        match step {
+            Step::Start { node } => {
+                let disk = self.slot(node).disk.clone();
+                let created = (self.factory)(node, disk);
+                let slot = self.slot_mut(node);
+                slot.node = Some(created);
+                slot.incarnation += 1;
+                self.record(Event::NodeStarted { node });
+                self.with_node(node, |n, ctx| n.on_start(ctx));
+            }
+            Step::Deliver {
+                id,
+                from,
+                to,
+                message,
+                lost,
+            } => {
+                if lost || self.slot(to).node.is_none() {
+                    self.stats.messages_dropped += 1;
+                    self.record(Event::MessageDropped { node: to, id });
+                } else {
+                    self.record(Event::MessageDelivered { node: to, id });
+                    self.with_node(to, |n, ctx| n.on_message(ctx, from, message));
+                }
+            }
+            Step::Timer {
+                node,
+                incarnation,
+                timer,
+            } => {
+                let slot = self.slot(node);
+                if slot.node.is_some() && slot.incarnation == incarnation {
+                    self.with_node(node, |n, ctx| n.on_timer(ctx, timer));
+                }
+            }
+            Step::ClientNext { client } => {
+                let command = self.next_command();
+                let at = self.stamp();
+                let operation = self.history.invoke(client as u64, command, at);
+                let state = &mut self.clients[client];
+                state.operation = Some(operation);
+                state.attempts = 0;
+                self.send_request(client);
+            }
+            Step::RequestArrives {
+                request,
+                node,
+                command,
+            } => {
+                if self.slot(node).node.is_some() {
+                    self.with_node(node, |n, ctx| n.on_request(ctx, request, command));
+                }
+            }
+            Step::ResponseArrives {
+                client,
+                request,
+                node,
+                result,
+            } => {
+                let state = &mut self.clients[client];
+                if state.waiting_for != Some(request) {
+                    return; // The client gave up on this request already.
+                }
+                let operation = state
+                    .operation
+                    .take()
+                    .expect("a waiting client has an operation");
+                state.waiting_for = None;
+                self.stats.operations_completed += 1;
+                let at = self.stamp();
+                if let Some(violation) = self.history.complete(operation, at, node, result) {
+                    self.record(Event::Violation {
+                        description: violation.description,
+                    });
+                }
+                let pause = self.think();
+                self.schedule(self.now + pause, Step::ClientNext { client });
+            }
+            Step::ClientTimeout { client, request } => {
+                if self.clients[client].waiting_for == Some(request) {
+                    self.send_request(client);
+                }
+            }
+        }
+    }
+
+    /// Sends the client's operation to the next node in turn: node 1 first,
+    /// then node 2 after a timeout, and so on, around the cluster.
+    fn send_request(&mut self, client: usize) {
+        let state = &mut self.clients[client];
+        let operation = state.operation.expect("only a busy client sends requests");
+        let node = self.node_ids[(state.attempts % self.node_ids.len() as u64) as usize];
+        state.attempts += 1;
+        let request = self.next_request;
+        self.next_request += 1;
+        state.waiting_for = Some(request);
+        self.requests.insert(request, (client, node));
+        self.stats.requests += 1;
+
+        let command = self.history.operations()[operation].command.clone();
+        let (op, key, value) = match &command {
+            Command::Put { key, value } => ("put", key, Some(text(value))),
+            Command::Get { key } => ("get", key, None),
+            Command::Delete { key } => ("delete", key, None),
+        };
+        self.record(Event::ClientRequest {
+            node,
+            id: request,
+            op,
+            key: text(key),
+            value,
+        });
+        let delay = self.delay();
+        self.schedule(
+            self.now + delay,
+            Step::RequestArrives {
+                request,
+                node,
+                command,
+            },
+        );
+        self.schedule(
+            self.now + self.config.client_timeout,
+            Step::ClientTimeout { client, request },
+        );
+    }
+
+    /// Runs `f` on node `id` with a fresh context, then carries out what
+    /// the node asked for.
+    fn with_node(&mut self, id: NodeId, f: impl FnOnce(&mut N, &mut Ctx<'_, N::Message>)) {
+        let index = self.index(id);
+        let Some(node) = self.slots[index].node.as_mut() else {
+            return;
+        };
+        let mut ctx = Ctx {
+            id,
+            nodes: &self.node_ids,
+            now: self.now,
+            rng: &mut self.rng,
+            actions: Vec::new(),
+        };
+        f(node, &mut ctx);
+        let actions = ctx.actions;
+        for action in actions {
+            self.carry_out(id, action);
+        }
+    }
+
+    fn carry_out(&mut self, from: NodeId, action: Action<N::Message>) {
+        match action {
+            Action::Send(to, message) => {
+                assert!(
+                    self.node_ids.contains(&to),
+                    "node {from} sent a message to unknown node {to}"
+                );
+                let id = self.next_message;
+                self.next_message += 1;
+                self.stats.messages_sent += 1;
+                self.record(Event::MessageSent {
+                    node: from,
+                    id,
+                    to,
+                    name: message.name().to_string(),
+                });
+                let delay = self.delay();
+                let lost = self.rng.chance(self.config.drop_per_million);
+                self.schedule(
+                    self.now + delay,
+                    Step::Deliver {
+                        id,
+                        from,
+                        to,
+                        message,
+                        lost,
+                    },
+                );
+            }
+            Action::SetTimer(delay, timer) => {
+                let incarnation = self.slot(from).incarnation;
+                let Some(time) = self.now.checked_add(delay) else {
+                    panic!("node {from} set a timer {delay} ms ahead, past the end of time");
+                };
+                self.schedule(
+                    time,
+                    Step::Timer {
+                        node: from,
+                        incarnation,
+                        timer,
+                    },
+                );
+            }
+            Action::Respond(request, result) => {
+                let Some((client, sent_to)) = self.requests.remove(&request) else {
+                    panic!(
+                        "node {from} answered request {request}, which is not waiting for an answer"
+                    );
+                };
+                assert_eq!(
+                    sent_to, from,
+                    "node {from} answered request {request}, which was sent to node {sent_to}"
+                );
+                let value = match &result {
+                    Ok(Response::Value(value)) => Some(value.as_deref().map(text)),
+                    _ => None,
+                };
+                self.record(Event::ClientResponse {
+                    node: from,
+                    id: request,
+                    ok: result.is_ok(),
+                    value,
+                });
+                let delay = self.delay();
+                self.schedule(
+                    self.now + delay,
+                    Step::ResponseArrives {
+                        client,
+                        request,
+                        node: from,
+                        result,
+                    },
+                );
+            }
+        }
+    }
+
+    fn next_command(&mut self) -> Command {
+        let key = format!("k{}", self.rng.below(self.config.keys)).into_bytes();
+        match self.rng.below(10) {
+            0..5 => {
+                let value = format!("v{}", self.next_value).into_bytes();
+                self.next_value += 1;
+                Command::Put { key, value }
+            }
+            5..9 => Command::Get { key },
+            _ => Command::Delete { key },
+        }
+    }
+
+    fn schedule(&mut self, time: u64, step: Step<N::Message>) {
+        self.queue.insert((time, self.scheduled), step);
+        self.scheduled += 1;
+    }
+
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            time: self.now,
+            seq: self.processed,
+        }
+    }
+
+    fn delay(&mut self) -> u64 {
+        self.rng
+            .between(self.config.min_delay, self.config.max_delay)
+    }
+
+    fn think(&mut self) -> u64 {
+        self.rng
+            .between(self.config.min_think, self.config.max_think)
+    }
+
+    fn record(&mut self, event: Event) {
+        if let Some(trace) = &mut self.trace {
+            trace.push(self.now, &event);
+        }
+    }
+
+    fn index(&self, id: NodeId) -> usize {
+        (id - 1) as usize
+    }
+
+    fn slot(&self, id: NodeId) -> &Slot<N> {
+        &self.slots[self.index(id)]
+    }
+
+    fn slot_mut(&mut self, id: NodeId) -> &mut Slot<N> {
+        let index = self.index(id);
+        &mut self.slots[index]
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}

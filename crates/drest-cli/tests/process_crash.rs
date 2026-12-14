@@ -5,6 +5,8 @@
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
 #![cfg(unix)]
+// A real process on a real machine: the determinism rules do not apply.
+#![allow(clippy::disallowed_methods)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
