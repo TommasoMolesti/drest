@@ -13,5 +13,7 @@ publish = false
 [workspace.dependencies]
 drest-core = { path = "crates/drest-core" }
 drest-storage = { path = "crates/drest-storage" }
+crc32fast = "1"
 proptest = "1"
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
