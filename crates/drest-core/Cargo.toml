@@ -9,3 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+drest-storage.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

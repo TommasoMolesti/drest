@@ -5,7 +5,7 @@
 
 **Drest** (*Deterministic REplicated STore*) is a distributed key-value store built entirely by LLM agents and tested by deterministic simulation.
 
-> Status: milestone 0 (workshop) is done: the workspace, CI and a visualizer that replays traces exist. There is no storage or consensus code yet; milestone 1 is next.
+> Status: milestone 1. A single node keeps keys and values in memory and answers through an interactive client; there is no persistence or consensus yet.
 
 ## What it is
 
@@ -26,6 +26,19 @@ From the workshop (milestone 0) to Raft with snapshots and membership changes (m
 
 - Rust for the store and the simulator.
 - TypeScript for the visualizer, with the simulator compiled to WebAssembly.
+
+## Try it
+
+```console
+$ cargo run -p drest-cli
+drest> put x 1
+OK
+drest> get x
+"1"
+drest> exit
+```
+
+Data lives in memory for the length of the session; persistence comes with milestone 2.
 
 ## Development
 

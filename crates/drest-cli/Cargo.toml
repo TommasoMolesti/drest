@@ -1,0 +1,17 @@
+[package]
+name = "drest-cli"
+description = "Interactive command-line client for Drest."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "drest"
+path = "src/main.rs"
+
+[dependencies]
+drest-core.workspace = true
+drest-storage.workspace = true

@@ -1,11 +1,11 @@
 //! Key-value state machine and types shared by all Drest crates.
 //!
-//! Empty skeleton created in milestone 0; see `docs/roadmap.md`.
+//! A [`Command`] is what clients ask for and what Raft will replicate from
+//! milestone 4. A [`StateMachine`] applies commands one at a time to a
+//! [`Storage`](drest_storage::Storage) and answers with a [`Response`].
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_builds() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "drest-core");
-    }
-}
+mod command;
+mod state_machine;
+
+pub use command::{Command, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Response};
+pub use state_machine::StateMachine;
