@@ -6,8 +6,11 @@
 //! does not change. All file access goes through the [`Disk`] trait, so tests
 //! and the simulator can replace the real file system with [`MemDisk`].
 
+mod bloom;
+mod bytes;
 mod disk;
 mod lsm;
+mod sstable;
 mod wal;
 
 use std::collections::BTreeMap;
