@@ -5,7 +5,7 @@
 
 **Drest** (*Deterministic REplicated STore*) is a distributed key-value store built entirely by LLM agents and tested by deterministic simulation.
 
-> Status: milestone 2 is done: a single node keeps keys and values on disk (write-ahead log, SSTables, compaction) and survives crashes, power loss and corrupted files. There is no consensus yet; milestone 3 (the deterministic simulator) is next.
+> Status: milestone 3 is done: a deterministic simulator runs a whole cluster from a seed, with crashes, power loss and network splits, and finds on its own the lost write in a replication protocol that is wrong on purpose; the visualizer runs it in the browser. A single node keeps its data on disk with an LSM-tree. There is no consensus yet; milestone 4 (Raft) is next.
 
 ## What it is
 

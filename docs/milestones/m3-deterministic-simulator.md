@@ -1,6 +1,6 @@
 # Milestone 3: Deterministic simulator
 
-**Status:** approved on 2026-12-14, in progress.
+**Status:** done on 2026-12-14.
 
 ## Goal
 
@@ -89,7 +89,7 @@ A binary `drest-sim` in the `drest-sim` crate:
 
 ### WebAssembly and visualizer
 
-- `drest-wasm` exposes one function to JavaScript: run a seed with options, return the trace. Built with `wasm-bindgen` and `wasm-pack`.
+- `drest-wasm` exposes to JavaScript a function that runs a seed with options and returns the trace, plus one that searches seeds for a violation without building traces and one that gives the largest seed. Built with `wasm-bindgen` and `wasm-pack`. (The search and the largest seed were added in pull request #21 and accepted by the maintainer on 2026-12-14.)
 - The visualizer gets a seed field and a **Run** button that run the real simulator in the browser, plus a **Find a bug** button that tries seeds one after another until the checker reports a violation. A violation is shown on the timeline.
 - Loading a trace file stays possible.
 
@@ -122,6 +122,6 @@ Three pull requests, each working on its own:
 
 ## Done when
 
-- [ ] The oracle above is implemented and passes in CI.
-- [ ] The demo works by hand: in the visualizer, **Find a bug** finds a seed, and the timeline shows one node confirming a write and, later, another node answering without it. (Changed on 2026-12-14 by the maintainer: the simulator finds this lost write in both directions, and the demo shows the first seed it finds.)
-- [ ] The issues for this milestone are closed by pull requests that went through the review flow.
+- [x] The oracle above is implemented and passes in CI.
+- [x] The demo works by hand: in the visualizer, **Find a bug** finds a seed, and the timeline shows one node confirming a write and, later, another node answering without it. (Changed on 2026-12-14 by the maintainer: the simulator finds this lost write in both directions, and the demo shows the first seed it finds.)
+- [x] The issues for this milestone are closed by pull requests that went through the review flow.
