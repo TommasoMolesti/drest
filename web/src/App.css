@@ -183,6 +183,7 @@ footer {
 .toolbar button:disabled { opacity: 0.5; cursor: default; }
 .toolbar .file { margin-left: auto; }
 .toolbar .file input { display: none; }
+.toolbar .file.disabled { opacity: 0.5; cursor: default; }
 
 .status,
 .summary {
@@ -221,12 +222,14 @@ footer {
 .node.up circle { fill: var(--follower); stroke: var(--follower); }
 
 .timeline {
+  /* Width of the range input's thumb, used to place violation markers. */
+  --thumb: 16px;
   position: relative;
   flex: 1;
   display: flex;
 }
 
-.timeline input[type='range'] { flex: 1; }
+.timeline input[type='range'] { flex: 1; margin: 0; }
 
 .marker {
   position: absolute;

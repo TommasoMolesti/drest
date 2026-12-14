@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { ClusterView } from './ClusterView'
 import { describe, endTime, eventTimes, hasRoles, snapshotAt, violations } from './replay'
@@ -8,7 +8,11 @@ import init, { findBug, maxSeed, simulate } from './wasm/drest_wasm.js'
 /** Simulated milliseconds shown per real second at 1× speed. */
 const BASE_RATE = 100
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 16, 64]
-/** Settings of every run started from the page. */
+/**
+ * Settings of every run started from the page. They match the simulator's
+ * defaults (`Config::new`), which `findBug` uses, so a seed it reports
+ * shows its violation when it is run here. Keep them in step.
+ */
 const NODES = 3
 const DURATION_MS = 10_000
 const FIRST_SEED = 42
@@ -27,6 +31,8 @@ function App() {
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(4)
+  /** The next step of a running search, so that Stop can cancel it. */
+  const pendingSearch = useRef<number | null>(null)
 
   const show = useCallback((next: Trace) => {
     setTrace(next)
@@ -42,6 +48,7 @@ function App() {
         setSeedText(String(seed))
         setStatus(null)
       } catch (reason) {
+        setStatus(null)
         setError(message(reason))
       }
     },
@@ -59,10 +66,20 @@ function App() {
 
   const seed = parseSeed(seedText)
 
+  const stopSearch = (note: string | null) => {
+    if (pendingSearch.current !== null) {
+      clearTimeout(pendingSearch.current)
+      pendingSearch.current = null
+    }
+    setSearching(false)
+    setStatus(note)
+  }
+
   const searchFrom = (start: number) => {
     setSearching(true)
     setError(null)
     const step = (from: number) => {
+      pendingSearch.current = null
       setStatus(`Trying seeds from ${from}…`)
       let found: number | undefined
       try {
@@ -77,11 +94,12 @@ function App() {
         runSeed(found)
         setStatus(`Seed ${found} loses a write: the first one from ${start}.`)
       } else if (from + SEARCH_BATCH - start >= SEARCH_LIMIT || from + SEARCH_BATCH > maxSeed()) {
+        const last = Math.min(from + SEARCH_BATCH - 1, maxSeed())
         setSearching(false)
-        setStatus(`No lost write in seeds ${start} to ${from + SEARCH_BATCH - 1}.`)
+        setStatus(`No lost write in seeds ${start} to ${last}.`)
       } else {
         // Let the page repaint between batches.
-        setTimeout(() => step(from + SEARCH_BATCH), 0)
+        pendingSearch.current = window.setTimeout(() => step(from + SEARCH_BATCH), 0)
       }
     }
     step(start)
@@ -92,6 +110,7 @@ function App() {
       show(parseTrace(await file.text()))
       setStatus(`Opened ${file.name}.`)
     } catch (reason) {
+      setStatus(null)
       setError(message(reason))
     }
   }
@@ -180,18 +199,25 @@ function App() {
         <button type="submit" disabled={!ready || searching || seed === null}>
           Run
         </button>
-        <button
-          type="button"
-          disabled={!ready || searching || seed === null}
-          onClick={() => seed !== null && searchFrom(seed)}
-        >
-          Find a bug
-        </button>
-        <label className="file">
+        {searching ? (
+          <button type="button" onClick={() => stopSearch('Search stopped.')}>
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!ready || seed === null}
+            onClick={() => seed !== null && searchFrom(seed)}
+          >
+            Find a bug
+          </button>
+        )}
+        <label className={searching ? 'file disabled' : 'file'}>
           Open trace…
           <input
             type="file"
             accept=".jsonl,application/x-ndjson,text/plain"
+            disabled={searching}
             onChange={(event) => {
               const file = event.target.files?.[0]
               if (file) {
@@ -258,7 +284,10 @@ function App() {
                 <span
                   key={index}
                   className="marker"
-                  style={{ left: `${end === 0 ? 0 : (violation.t / end) * 100}%` }}
+                  style={{
+                    // The thumb's centre travels the track minus one thumb width.
+                    left: `calc(var(--thumb) / 2 + (100% - var(--thumb)) * ${end === 0 ? 0 : violation.t / end})`,
+                  }}
                   title={`Violation at ${violation.t} ms`}
                 />
               ))}
