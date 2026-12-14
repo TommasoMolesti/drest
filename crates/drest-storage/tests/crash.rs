@@ -2,6 +2,11 @@
 //! returned is still there. Only the one write in progress at the crash may
 //! be present or absent.
 //!
+//! Two kinds of crash: a power failure loses what was not synced; a process
+//! death keeps everything in the operating system's cache, and a power
+//! failure may follow later. Failures are injected inside writes and inside
+//! opens, including the very first open.
+//!
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
 mod common;
@@ -10,41 +15,85 @@ use common::{KEYS, Model, Op, assert_matches, keep_unsynced, op};
 use drest_storage::{LsmStorage, MemDisk, Storage};
 use proptest::prelude::*;
 
+#[derive(Debug, Clone, Copy)]
+enum CrashKind {
+    /// The machine loses power: unsynced data may be lost, and the seed
+    /// decides how much of it survives.
+    Power { seed: u64 },
+    /// Only the process dies: nothing written is lost.
+    Process,
+}
+
+/// How a restart goes: the crash, and whether the next open itself fails
+/// after some changes to the disk (the process then dies again).
+#[derive(Debug, Clone, Copy)]
+struct Restart {
+    kind: CrashKind,
+    open_fails_after: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 enum Step {
     Op(Op),
-    /// Power fails between two operations.
-    Crash {
-        seed: u64,
-    },
-    /// The disk fails after `ops` more changes, inside a later operation;
-    /// the machine then crashes.
+    /// A crash between two operations.
+    Crash(Restart),
+    /// The disk fails after `ops` more changes, inside a later operation,
+    /// and then the restart happens.
     FailAfter {
         ops: u64,
-        seed: u64,
+        restart: Restart,
     },
+}
+
+fn restart() -> impl Strategy<Value = Restart> {
+    let kind = prop_oneof![
+        3 => any::<u64>().prop_map(|seed| CrashKind::Power { seed }),
+        1 => Just(CrashKind::Process),
+    ];
+    (kind, prop::option::weighted(0.3, 0..4u64)).prop_map(|(kind, open_fails_after)| Restart {
+        kind,
+        open_fails_after,
+    })
 }
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         20 => op().prop_map(Step::Op),
-        1 => any::<u64>().prop_map(|seed| Step::Crash { seed }),
-        2 => (0..4u64, any::<u64>()).prop_map(|(ops, seed)| Step::FailAfter { ops, seed }),
+        2 => restart().prop_map(Step::Crash),
+        2 => (0..4u64, restart()).prop_map(|(ops, restart)| Step::FailAfter { ops, restart }),
     ]
 }
 
-/// Crashes the disk, reopens, and checks the contents against the model.
+/// Opens the disk. If `fails_after` is set, a first attempt fails after
+/// that many changes, the process dies, and a second attempt follows.
+fn open(mut disk: MemDisk, fails_after: Option<u64>) -> LsmStorage<MemDisk> {
+    if let Some(ops) = fails_after {
+        disk.fail_after(Some(ops));
+        let opened = LsmStorage::open(&mut disk).is_ok();
+        if opened {
+            disk.fail_after(None);
+        } else {
+            disk.restart_process();
+        }
+    }
+    LsmStorage::open(disk).expect("open after a crash")
+}
+
+/// Crashes, reopens, and checks the contents against the model.
 /// `pending` is the write in progress: its key may hold either its old or
 /// its new value. The model is then updated to what survived.
 fn crash_and_check(
     storage: LsmStorage<MemDisk>,
     model: &mut Model,
     pending: Option<(usize, Option<Vec<u8>>)>,
-    seed: u64,
+    restart: Restart,
 ) -> LsmStorage<MemDisk> {
     let mut disk = storage.into_disk();
-    disk.crash(keep_unsynced(seed));
-    let mut storage = LsmStorage::open(disk).expect("open after a crash");
+    match restart.kind {
+        CrashKind::Power { seed } => disk.crash(keep_unsynced(seed)),
+        CrashKind::Process => disk.restart_process(),
+    }
+    let mut storage = open(disk, restart.open_fails_after);
 
     if let Some((key, new)) = pending {
         let key = KEYS[key];
@@ -67,10 +116,13 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
     #[test]
-    fn acknowledged_writes_survive_crashes(steps in prop::collection::vec(step(), 0..=300)) {
-        let mut storage = LsmStorage::open(MemDisk::new()).unwrap();
+    fn acknowledged_writes_survive_crashes(
+        first_open_fails_after in prop::option::weighted(0.3, 0..4u64),
+        steps in prop::collection::vec(step(), 0..=300),
+    ) {
+        let mut storage = open(MemDisk::new(), first_open_fails_after);
         let mut model = Model::new();
-        let mut fail_seed = 0;
+        let mut on_failure = Restart { kind: CrashKind::Process, open_fails_after: None };
 
         for step in steps {
             match step {
@@ -80,7 +132,7 @@ proptest! {
                             model.insert(KEYS[key].to_vec(), value);
                         }
                         Err(_) => {
-                            storage = crash_and_check(storage, &mut model, Some((key, Some(value))), fail_seed);
+                            storage = crash_and_check(storage, &mut model, Some((key, Some(value))), on_failure);
                         }
                     }
                 }
@@ -90,29 +142,30 @@ proptest! {
                             prop_assert_eq!(existed, model.remove(KEYS[key]).is_some());
                         }
                         Err(_) => {
-                            storage = crash_and_check(storage, &mut model, Some((key, None)), fail_seed);
+                            storage = crash_and_check(storage, &mut model, Some((key, None)), on_failure);
                         }
                     }
                 }
                 Step::Op(Op::Get(key)) => {
                     match storage.get(KEYS[key]) {
                         Ok(value) => prop_assert_eq!(value, model.get(KEYS[key]).cloned()),
-                        Err(_) => storage = crash_and_check(storage, &mut model, None, fail_seed),
+                        Err(_) => storage = crash_and_check(storage, &mut model, None, on_failure),
                     }
                 }
-                Step::Crash { seed } => {
-                    storage = crash_and_check(storage, &mut model, None, seed);
+                Step::Crash(restart) => {
+                    storage = crash_and_check(storage, &mut model, None, restart);
                 }
-                Step::FailAfter { ops, seed } => {
+                Step::FailAfter { ops, restart } => {
                     storage.disk_mut().fail_after(Some(ops));
-                    fail_seed = seed;
+                    on_failure = restart;
                 }
             }
         }
 
         let disk_failed = storage.disk_mut().has_failed();
         prop_assert!(!disk_failed, "every failure is followed by a crash");
-        storage = crash_and_check(storage, &mut model, None, 0);
+        let power_failure = Restart { kind: CrashKind::Power { seed: 0 }, open_fails_after: None };
+        storage = crash_and_check(storage, &mut model, None, power_failure);
         drop(storage);
     }
 }
