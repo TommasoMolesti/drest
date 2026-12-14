@@ -24,6 +24,12 @@ From the workshop (milestone 0) to Raft with snapshots and membership changes (m
 - Rust for the store and the simulator.
 - TypeScript for the visualizer, with the simulator compiled to WebAssembly.
 
+## Development
+
+Open the repository in [GitHub Codespaces](https://codespaces.new/TommasoMolesti/drest) or in VS Code with the Dev Containers extension: the container comes with Rust, Node and the GitHub CLI. To work locally instead, install [Rust](https://rustup.rs) and Node.js.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how changes are made.
+
 ## License
 
 Licensed under either of
