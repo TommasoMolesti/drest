@@ -1,6 +1,6 @@
-// Types and parser for the Drest trace format, version 0 (docs/trace-format.md).
+// Types and parser for the Drest trace format, version 1 (docs/trace-format.md).
 
-export const SUPPORTED_VERSION = 0
+export const SUPPORTED_VERSION = 1
 
 export type NodeId = number
 export type Role = 'follower' | 'candidate' | 'leader'
@@ -17,8 +17,15 @@ interface BaseEvent {
   node: NodeId
 }
 
+/** Events that belong to the whole cluster carry no node. */
+interface ClusterEvent {
+  t: number
+  node?: undefined
+}
+
 export type TraceEvent =
-  | (BaseEvent & { kind: 'node_started' | 'node_crashed' | 'node_restarted' })
+  | (BaseEvent & { kind: 'node_started' | 'node_restarted' })
+  | (BaseEvent & { kind: 'node_crashed'; power_loss?: boolean })
   | (BaseEvent & { kind: 'message_sent'; id: number; to: NodeId; type: string })
   | (BaseEvent & { kind: 'message_delivered' | 'message_dropped'; id: number })
   | (BaseEvent & { kind: 'role_changed'; role: Role; term: number })
@@ -35,6 +42,9 @@ export type TraceEvent =
       ok: boolean
       value?: string | null
     })
+  | (ClusterEvent & { kind: 'network_partitioned'; groups: NodeId[][] })
+  | (ClusterEvent & { kind: 'network_healed' })
+  | (ClusterEvent & { kind: 'violation'; description: string })
 
 export interface Trace {
   header: TraceHeader

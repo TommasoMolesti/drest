@@ -1,4 +1,4 @@
-{"format":"drest-trace","version":0,"nodes":[1,2,3],"seed":null}
+{"format":"drest-trace","version":1,"nodes":[1,2,3],"seed":null}
 {"t":0,"kind":"node_started","node":1}
 {"t":0,"kind":"node_started","node":2}
 {"t":0,"kind":"node_started","node":3}
