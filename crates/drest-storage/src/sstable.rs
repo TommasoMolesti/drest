@@ -147,16 +147,16 @@ impl Table {
         let footer_crc = reader.u32()?;
         check_crc(&footer[..32], footer_crc, &format!("SSTable {name} footer"))?;
 
-        let section = |offset: u64, len: u32| {
+        let section = |offset: u64, len: usize| {
             let start = usize::try_from(offset).ok()?;
-            let end = start.checked_add(len as usize)?;
+            let end = start.checked_add(len)?;
             (end <= footer_start).then(|| &data[start..end])
         };
-        let index_bytes =
-            section(index_offset, index_len).ok_or_else(|| corrupt("index out of range"))?;
+        let index_bytes = section(index_offset, index_len as usize)
+            .ok_or_else(|| corrupt("index out of range"))?;
         check_crc(index_bytes, index_crc, &format!("SSTable {name} index"))?;
-        let bloom_bytes =
-            section(bloom_offset, bloom_len).ok_or_else(|| corrupt("Bloom filter out of range"))?;
+        let bloom_bytes = section(bloom_offset, bloom_len as usize)
+            .ok_or_else(|| corrupt("Bloom filter out of range"))?;
         check_crc(
             bloom_bytes,
             bloom_crc,
@@ -178,7 +178,9 @@ impl Table {
             if handle.offset != expected_offset {
                 return Err(corrupt("blocks are not contiguous"));
             }
-            let block = section(handle.offset, handle.len + 4)
+            let block = (handle.len as usize)
+                .checked_add(4)
+                .and_then(|len| section(handle.offset, len))
                 .ok_or_else(|| corrupt("block out of range"))?;
             let (body, crc) = block.split_at(handle.len as usize);
             check_crc(
@@ -237,7 +239,10 @@ impl Table {
             0 => return Ok(None),
             after => &self.index[after - 1],
         };
-        let bytes = disk.read_at(&self.name, block.offset, block.len as usize + 4)?;
+        let len = (block.len as usize).checked_add(4).ok_or_else(|| {
+            StorageError::corruption(format!("SSTable {} has a block too large", self.name))
+        })?;
+        let bytes = disk.read_at(&self.name, block.offset, len)?;
         let (body, crc) = bytes.split_at(block.len as usize);
         check_crc(
             body,
@@ -324,6 +329,38 @@ mod tests {
             table.get(&mut disk, b"big").unwrap(),
             Some(Some(vec![7; 1 << 20]))
         );
+    }
+
+    #[test]
+    fn a_block_length_near_4_gib_is_an_error_not_a_panic() {
+        // A crafted table: valid checksums, but the index claims a block of
+        // almost 4 GiB.
+        let entries: BTreeMap<_, _> = [(b"a".to_vec(), Some(b"1".to_vec()))].into();
+        let mut bytes = build(&entries);
+        let footer = bytes.len() - FOOTER_LEN;
+        let index_offset =
+            u64::from_le_bytes(bytes[footer..footer + 8].try_into().unwrap()) as usize;
+        let index_len =
+            u32::from_le_bytes(bytes[footer + 8..footer + 12].try_into().unwrap()) as usize;
+        // count u32 | key length u32 | "a" | offset u64 | length u32
+        let len_at = index_offset + 4 + 4 + 1 + 8;
+        for huge in [u32::MAX, u32::MAX - 3, u32::MAX - 4] {
+            bytes[len_at..len_at + 4].copy_from_slice(&huge.to_le_bytes());
+            let index_crc = crc32fast::hash(&bytes[index_offset..index_offset + index_len]);
+            bytes[footer + 12..footer + 16].copy_from_slice(&index_crc.to_le_bytes());
+            let footer_crc = crc32fast::hash(&bytes[footer..footer + 32]);
+            bytes[footer + 32..footer + 36].copy_from_slice(&footer_crc.to_le_bytes());
+            let mut disk = MemDisk::new();
+            disk.create("t.sst").unwrap();
+            disk.append("t.sst", &bytes).unwrap();
+            let error =
+                Table::open(&mut disk, "t.sst").expect_err("a crafted length must be rejected");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidData,
+                "length {huge}"
+            );
+        }
     }
 
     #[test]
