@@ -28,7 +28,8 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 
 - [ ] Issue template with: context, specification, acceptance criteria, oracle (which test or invariant proves it), out of scope.
 - [ ] Pull request template with: summary in plain language, how it was tested, link to the issue, risks.
-- [ ] Flow written down in `docs/workflow.md`: issue → agent branch → PR → CI → reviewer agent → merge.
+- [ ] Flow written down in `docs/workflow.md`: issue → agent branch → PR → CI → reviewer agent → fixes until the review passes → human merge ([ADR 8](../adr/0008-agents-review-before-the-human-merges.md)).
+- [ ] Reviewer agent instructions: what to check (issue, ADRs, `AGENTS.md`, determinism rules, tests) and how to report findings.
 - [ ] A trivial first issue closed end to end through the flow, as a test of the flow itself.
 
 ### 3. Repository skeleton
@@ -82,13 +83,21 @@ The trace is the contract between the simulator and the visualizer. It must be d
 - [ ] The visualizer replays the sample trace in a browser.
 - [ ] The open questions below have an answer or a date.
 
+## Decided
+
+| Question | Answer |
+| --- | --- |
+| License | MIT or Apache-2.0 ([ADR 7](../adr/0007-license-under-mit-or-apache-2.md)) |
+| Who merges | Agents review and fix in a loop; the human merges only after the review passes ([ADR 8](../adr/0008-agents-review-before-the-human-merges.md)) |
+| Where agents run | Claude Code sessions, local when the maintainer is at the computer and cloud for longer work |
+| Budget and time | A few hours a week from the maintainer; agents run on a personal Claude subscription with no extra spend, so issues stay small and the pace follows the usage limits |
+| Repository visibility | Public from the start: the process is part of the result |
+
 ## Open questions
+
+Technical choices, to be settled by an ADR during this milestone following the standards rule.
 
 | Question | Options | Notes |
 | --- | --- | --- |
-| Who merges | Human clicks merge after CI and reviewer agent; or the agent merges when everything is green | The human does not read code: the gate is CI plus the PR summary |
-| Where agents run | Local Claude Code sessions, cloud sessions, a GitHub Action, or a mix | Affects cost and how work runs while the human is away |
-| Budget and time | Hours per week, monthly spend on agents | Decides the pace of the roadmap |
 | Visualizer stack | Plain TypeScript with canvas or SVG, or a small framework (Svelte, React) | Keep it small; the engine is the WebAssembly part |
-| Trace encoding | JSON lines (readable) or binary (compact) | JSON lines first; revisit if traces get too large |
-| Repository visibility | Public now or public at milestone 3 | Public early shows the process; later shows a working result |
+| Trace encoding | JSON Lines (readable) or binary (compact) | JSON Lines first; revisit if traces get too large |
