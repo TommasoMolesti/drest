@@ -26,7 +26,7 @@ fn the_simulator_finds_lost_writes_and_every_fault_happens() {
         total.restarts += s.restarts;
         total.partitions += s.partitions;
         total.heals += s.heals;
-        total.messages_dropped += s.messages_dropped;
+        total.messages_lost_by_network += s.messages_lost_by_network;
     }
 
     // Oracle 2: at least one seed loses a write, and replays it exactly.
@@ -45,7 +45,7 @@ fn the_simulator_finds_lost_writes_and_every_fault_happens() {
         ("restart", total.restarts),
         ("partition", total.partitions),
         ("heal", total.heals),
-        ("lost message", total.messages_dropped),
+        ("lost message", total.messages_lost_by_network),
     ] {
         assert!(count >= 100, "{kind} happened only {count} times");
     }
@@ -228,13 +228,15 @@ fn a_power_loss_loses_unsynced_data_and_a_process_crash_does_not() {
 }
 
 #[test]
-fn no_message_crosses_a_partition() {
+fn no_message_crosses_a_partition_until_it_heals() {
     let mut crossings_blocked = 0;
+    let mut crossings_after_heal = 0;
     for seed in 0..100 {
         let mut config = Config::new(seed);
         config.trace = true;
         let trace = run_naive(&config).trace.unwrap();
         let mut side: Option<Vec<u64>> = None;
+        let mut healed: Option<Vec<u64>> = None;
         let mut senders = std::collections::BTreeMap::new();
         for line in trace.lines().skip(1) {
             let event: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -251,7 +253,7 @@ fn no_message_crosses_a_partition() {
                             .collect(),
                     );
                 }
-                "network_healed" => side = None,
+                "network_healed" => healed = side.take(),
                 "message_sent" => {
                     senders.insert(event["id"].as_u64().unwrap(), node.unwrap());
                 }
@@ -267,6 +269,13 @@ fn no_message_crosses_a_partition() {
                         );
                         crossings_blocked += 1;
                     }
+                    if side.is_none()
+                        && kind == "message_delivered"
+                        && let Some(old) = &healed
+                        && old.contains(&from) != old.contains(&to)
+                    {
+                        crossings_after_heal += 1;
+                    }
                 }
                 _ => {}
             }
@@ -276,4 +285,70 @@ fn no_message_crosses_a_partition() {
         crossings_blocked > 100,
         "only {crossings_blocked} messages stopped by partitions"
     );
+    // Once healed, the former sides talk again.
+    assert!(
+        crossings_after_heal > 100,
+        "only {crossings_after_heal} messages crossed after heals"
+    );
+}
+
+/// Sends a message to the next node at every start, and checks that no
+/// message sent to an earlier life of this node arrives.
+struct Pinger {
+    started_at: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Ping {
+    sent_at: u64,
+}
+
+impl Message for Ping {
+    fn name(&self) -> &'static str {
+        "Ping"
+    }
+}
+
+impl Node for Pinger {
+    type Message = Ping;
+
+    fn on_start<C: Context<Ping>>(&mut self, ctx: &mut C) {
+        self.started_at = ctx.now();
+        ctx.set_timer(1, 0);
+    }
+
+    fn on_message<C: Context<Ping>>(&mut self, _ctx: &mut C, _from: NodeId, ping: Ping) {
+        assert!(
+            ping.sent_at >= self.started_at,
+            "a message sent at {} to an earlier life arrived after a restart at {}",
+            ping.sent_at,
+            self.started_at
+        );
+    }
+
+    fn on_timer<C: Context<Ping>>(&mut self, ctx: &mut C, _timer: TimerId) {
+        let me = ctx.id();
+        let next = me % ctx.nodes().len() as u64 + 1;
+        ctx.send(next, Ping { sent_at: ctx.now() });
+        ctx.set_timer(1, 0);
+    }
+
+    fn on_request<C: Context<Ping>>(&mut self, _ctx: &mut C, _r: RequestId, _c: Command) {}
+}
+
+#[test]
+fn messages_to_an_ended_life_are_lost_even_after_a_quick_restart() {
+    for seed in 0..20 {
+        let mut config = Config::new(seed);
+        config.clients = 0;
+        config.duration = 3_000;
+        // Restarts faster than messages travel.
+        config.min_delay = 5;
+        config.max_delay = 50;
+        config.client_timeout = 101;
+        config.min_downtime = 1;
+        config.max_downtime = 10;
+        let report = run(&config, |_, _| Pinger { started_at: 0 });
+        assert!(report.stats.restarts > 0, "seed {seed}");
+    }
 }

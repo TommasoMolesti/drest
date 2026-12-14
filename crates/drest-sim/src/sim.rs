@@ -139,8 +139,12 @@ impl Config {
 pub struct Stats {
     /// Messages sent between nodes.
     pub messages_sent: u64,
-    /// Messages lost by the network or sent to a node that was down.
+    /// Messages that never arrived, for any reason: lost by the network,
+    /// stopped by a partition, or meant for a node that crashed.
     pub messages_dropped: u64,
+    /// Of those, the messages the network lost at random
+    /// ([`Config::drop_per_million`]).
+    pub messages_lost_by_network: u64,
     /// Requests sent by clients, retries included.
     pub requests: u64,
     /// Operations that received an answer.
@@ -206,6 +210,9 @@ enum Step<M> {
         to: NodeId,
         message: M,
         lost: bool,
+        /// The recipient's life when the message was sent: a message sent
+        /// to a life that has ended since is lost.
+        incarnation: u64,
     },
     Timer {
         node: NodeId,
@@ -219,6 +226,7 @@ enum Step<M> {
         request: RequestId,
         node: NodeId,
         command: Command,
+        incarnation: u64,
     },
     ResponseArrives {
         client: usize,
@@ -436,9 +444,13 @@ where
                 to,
                 message,
                 lost,
+                incarnation,
             } => {
-                if lost || self.slot(to).node.is_none() || !self.reachable(from, to) {
+                if lost || !self.alive(to, incarnation) || !self.reachable(from, to) {
                     self.stats.messages_dropped += 1;
+                    if lost {
+                        self.stats.messages_lost_by_network += 1;
+                    }
                     self.record(Event::MessageDropped { node: to, id });
                 } else {
                     self.record(Event::MessageDelivered { node: to, id });
@@ -450,8 +462,7 @@ where
                 incarnation,
                 timer,
             } => {
-                let slot = self.slot(node);
-                if slot.node.is_some() && slot.incarnation == incarnation {
+                if self.alive(node, incarnation) {
                     self.with_node(node, |n, ctx| n.on_timer(ctx, timer));
                 }
             }
@@ -468,8 +479,9 @@ where
                 request,
                 node,
                 command,
+                incarnation,
             } => {
-                if self.slot(node).node.is_some() {
+                if self.alive(node, incarnation) {
                     self.with_node(node, |n, ctx| n.on_request(ctx, request, command));
                 }
             }
@@ -533,12 +545,14 @@ where
             value,
         });
         let delay = self.delay();
+        let incarnation = self.slot(node).incarnation;
         self.schedule(
             self.now + delay,
             Step::RequestArrives {
                 request,
                 node,
                 command,
+                incarnation,
             },
         );
         self.schedule(
@@ -586,6 +600,7 @@ where
                 });
                 let delay = self.delay();
                 let lost = self.rng.chance(self.config.drop_per_million);
+                let incarnation = self.slot(to).incarnation;
                 self.schedule(
                     self.now + delay,
                     Step::Deliver {
@@ -594,6 +609,7 @@ where
                         to,
                         message,
                         lost,
+                        incarnation,
                     },
                 );
             }
@@ -713,6 +729,13 @@ where
             .rng
             .between(self.config.min_partition, self.config.max_partition);
         self.schedule(self.now + length, Step::Heal);
+    }
+
+    /// Whether `node` is up and still in the life `incarnation`. A node
+    /// that is down, or has crashed and restarted since, is not.
+    fn alive(&self, node: NodeId, incarnation: u64) -> bool {
+        let slot = self.slot(node);
+        slot.node.is_some() && slot.incarnation == incarnation
     }
 
     /// Whether a message from `from` can reach `to` now.
