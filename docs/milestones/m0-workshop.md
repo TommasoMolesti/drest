@@ -42,6 +42,7 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
   - `drest-sim`: deterministic simulator and fault injection;
   - `drest-wasm`: WebAssembly bindings for the visualizer.
 - [ ] `web/`: the visualizer (TypeScript).
+- [x] Dev Container (`.devcontainer/devcontainer.json`): Rust, Node, GitHub CLI and the WebAssembly target, so the project opens ready to use in VS Code or GitHub Codespaces without installing anything.
 
 ### 3b. Open source essentials
 
