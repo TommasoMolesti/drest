@@ -4,14 +4,15 @@
 //!
 //! Two kinds of crash: a power failure loses what was not synced; a process
 //! death keeps everything in the operating system's cache, and a power
-//! failure may follow later. Failures are injected inside writes and inside
+//! failure may follow later. Failures are injected inside writes, inside
+//! flushes to SSTables (the memtable is a few hundred bytes) and inside
 //! opens, including the very first open.
 //!
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
 mod common;
 
-use common::{KEYS, Model, Op, assert_matches, keep_unsynced, op};
+use common::{KEYS, Model, Op, assert_matches, keep_unsynced, op, options};
 use drest_storage::{LsmStorage, MemDisk, Storage};
 use proptest::prelude::*;
 
@@ -50,7 +51,7 @@ fn restart() -> impl Strategy<Value = Restart> {
         3 => any::<u64>().prop_map(|seed| CrashKind::Power { seed }),
         1 => Just(CrashKind::Process),
     ];
-    (kind, prop::option::weighted(0.3, 0..4u64)).prop_map(|(kind, open_fails_after)| Restart {
+    (kind, prop::option::weighted(0.3, 0..16u64)).prop_map(|(kind, open_fails_after)| Restart {
         kind,
         open_fails_after,
     })
@@ -60,7 +61,7 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         20 => op().prop_map(Step::Op),
         2 => restart().prop_map(Step::Crash),
-        2 => (0..4u64, restart()).prop_map(|(ops, restart)| Step::FailAfter { ops, restart }),
+        2 => (0..16u64, restart()).prop_map(|(ops, restart)| Step::FailAfter { ops, restart }),
     ]
 }
 
@@ -69,14 +70,14 @@ fn step() -> impl Strategy<Value = Step> {
 fn open(mut disk: MemDisk, fails_after: Option<u64>) -> LsmStorage<MemDisk> {
     if let Some(ops) = fails_after {
         disk.fail_after(Some(ops));
-        let opened = LsmStorage::open(&mut disk).is_ok();
+        let opened = LsmStorage::open_with(&mut disk, options()).is_ok();
         if opened {
             disk.fail_after(None);
         } else {
             disk.restart_process();
         }
     }
-    LsmStorage::open(disk).expect("open after a crash")
+    LsmStorage::open_with(disk, options()).expect("open after a crash")
 }
 
 /// Crashes, reopens, and checks the contents against the model.
@@ -117,7 +118,7 @@ proptest! {
 
     #[test]
     fn acknowledged_writes_survive_crashes(
-        first_open_fails_after in prop::option::weighted(0.3, 0..4u64),
+        first_open_fails_after in prop::option::weighted(0.3, 0..16u64),
         steps in prop::collection::vec(step(), 0..=300),
     ) {
         let mut storage = open(MemDisk::new(), first_open_fails_after);

@@ -1,11 +1,12 @@
 //! Oracle 1 of milestone 2: `LsmStorage` behaves exactly like a `BTreeMap`,
-//! including across clean reopens.
+//! including across clean reopens, with a memtable small enough that data
+//! keeps moving to SSTables.
 //!
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
 mod common;
 
-use common::{KEYS, Model, Op, assert_matches, op};
+use common::{KEYS, Model, Op, assert_matches, op, options};
 use drest_storage::{LsmStorage, MemDisk, Storage};
 use proptest::prelude::*;
 
@@ -27,7 +28,7 @@ proptest! {
 
     #[test]
     fn matches_a_btreemap(steps in prop::collection::vec(step(), 0..=500)) {
-        let mut storage = LsmStorage::open(MemDisk::new()).unwrap();
+        let mut storage = LsmStorage::open_with(MemDisk::new(), options()).unwrap();
         let mut model = Model::new();
 
         for step in steps {
@@ -43,12 +44,12 @@ proptest! {
                     let existed = model.remove(KEYS[key]).is_some();
                     prop_assert_eq!(storage.delete(KEYS[key]).unwrap(), existed);
                 }
-                Step::Reopen => storage = LsmStorage::open(storage.into_disk()).unwrap(),
+                Step::Reopen => storage = LsmStorage::open_with(storage.into_disk(), options()).unwrap(),
             }
         }
 
         assert_matches(&mut storage, &model);
-        let mut storage = LsmStorage::open(storage.into_disk()).unwrap();
+        let mut storage = LsmStorage::open_with(storage.into_disk(), options()).unwrap();
         assert_matches(&mut storage, &model);
     }
 }
