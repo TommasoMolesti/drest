@@ -34,14 +34,14 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 
 ### 3. Repository skeleton
 
-- [ ] Cargo workspace with pinned toolchain (`rust-toolchain.toml`).
-- [ ] Planned crates (only empty skeletons in this milestone):
+- [x] Cargo workspace with pinned toolchain (`rust-toolchain.toml`).
+- [x] Planned crates (only empty skeletons in this milestone):
   - `drest-core`: key-value state machine and shared types;
   - `drest-storage`: LSM-tree storage engine;
   - `drest-raft`: consensus;
   - `drest-sim`: deterministic simulator and fault injection;
   - `drest-wasm`: WebAssembly bindings for the visualizer.
-- [ ] `web/`: the visualizer (TypeScript).
+- [x] `web/`: the visualizer (TypeScript).
 - [x] Dev Container (`.devcontainer/devcontainer.json`): Rust, Node, GitHub CLI and the WebAssembly target, so the project opens ready to use in VS Code or GitHub Codespaces without installing anything.
 
 ### 3b. Open source essentials
@@ -49,15 +49,15 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 Modern, but only what a serious project actually needs.
 
 - [x] `LICENSE-MIT` and `LICENSE-APACHE` ([ADR 7](../adr/0007-license-under-mit-or-apache-2.md)).
-- [ ] `license = "MIT OR Apache-2.0"` in every `Cargo.toml`.
+- [x] `license = "MIT OR Apache-2.0"` in every `Cargo.toml` (inherited from the workspace).
 - [x] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
 - [x] Issue and PR templates in `.github/` (see section 2).
-- [ ] README badges for CI and license once CI exists.
+- [x] README badges for CI and license.
 - [ ] Nothing else until there is a reason (no code of conduct, security policy or changelog before there are users).
 
 ### 4. CI
 
-- [ ] GitHub Actions on every push and PR: format check, clippy, tests, WebAssembly build, visualizer build.
+- [x] GitHub Actions on every push and PR: format check, clippy, tests, WebAssembly build, visualizer build.
 - [x] `main` protected by the "Protect main" ruleset: no force pushes, no deletion (direct commits stay allowed, [ADR 9](../adr/0009-commit-small-changes-directly-and-group-pull-requests.md)).
 - [ ] Add a required status check to the ruleset once CI exists, so pull requests merge only with CI green.
 - [ ] Later milestones add simulation runs over many seeds; the CI layout leaves room for it.
@@ -70,13 +70,13 @@ The trace is the contract between the simulator and the visualizer. It must be d
 - [x] One event per line, each with: simulated time, node id, event kind, payload.
 - [x] First event kinds: node started, node crashed, node restarted, message sent, message delivered, message dropped, state changed (follower, candidate, leader), client request, client response.
 - [x] Versioned from the start (`"version": 0` in the header), so old traces stay readable.
-- [ ] A hand-written sample trace in `web/public/traces/` showing an election.
+- [x] A hand-written sample trace in `web/public/traces/` showing an election.
 
 ### 6. Visualizer skeleton
 
-- [ ] Loads the sample trace and replays it: nodes as circles, messages as moving dots, a timeline with play, pause and step.
-- [ ] No simulator inside yet: live WebAssembly comes with milestone 3.
-- [ ] Builds in CI and can be published as a static page.
+- [x] Loads the sample trace and replays it: nodes as circles, messages as moving dots, a timeline with play, pause and step.
+- [x] No simulator inside yet: live WebAssembly comes with milestone 3.
+- [x] Builds in CI and can be published as a static page.
 
 ## Done when
 

@@ -1,8 +1,11 @@
 # Drest
 
+[![CI](https://github.com/TommasoMolesti/drest/actions/workflows/ci.yml/badge.svg)](https://github.com/TommasoMolesti/drest/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 **Drest** (*Deterministic REplicated STore*) is a distributed key-value store built entirely by LLM agents and tested by deterministic simulation.
 
-> Status: early design. Nothing runs yet.
+> Status: milestone 0. The workspace and the trace visualizer exist; there is no storage or consensus code yet.
 
 ## What it is
 
