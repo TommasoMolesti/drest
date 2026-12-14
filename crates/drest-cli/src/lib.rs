@@ -17,7 +17,8 @@ Commands:
   delete <key>        remove a key
   help                show this help
   exit                leave the shell
-Write values with spaces in double quotes: put greeting \"hello world\"";
+Write values with spaces in double quotes: put greeting \"hello world\"
+Inside quotes, \\\" \\\\ \\n \\r and \\t are escapes.";
 
 /// What a line of input asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,7 +62,8 @@ pub fn parse_line(line: &str) -> Result<Input, String> {
 }
 
 /// Splits a line into words, keeping double-quoted text together.
-/// Inside quotes, `\"` is a quote and `\\` a backslash.
+/// Inside quotes, `\"`, `\\`, `\n`, `\r` and `\t` are escapes: the same
+/// ones [`format_result`] writes, so printed values can be pasted back.
 fn split_words(line: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut chars = line.chars().peekable();
@@ -78,10 +80,10 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
                     Some('"') => break,
                     Some('\\') => match chars.next() {
                         Some(escaped @ ('"' | '\\')) => word.push(escaped),
-                        Some(other) => {
-                            word.push('\\');
-                            word.push(other);
-                        }
+                        Some('n') => word.push('\n'),
+                        Some('r') => word.push('\r'),
+                        Some('t') => word.push('\t'),
+                        Some(other) => return Err(format!("unknown escape \\{other}")),
                         None => return Err("unterminated quote".to_string()),
                     },
                     Some(c) => word.push(c),
@@ -112,11 +114,32 @@ pub fn format_result(result: &Result<Response, Error>) -> String {
     }
 }
 
-/// Shows a value as quoted UTF-8 text when possible, as hexadecimal otherwise.
+/// Shows a value as quoted text when it is UTF-8 without control characters
+/// other than newline, carriage return and tab, and as hexadecimal otherwise.
+/// Quoted text uses only the escapes the parser accepts.
 fn format_bytes(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
-        Ok(text) => format!("{text:?}"),
-        Err(_) => {
+        Ok(text)
+            if !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+        {
+            let mut quoted = String::with_capacity(text.len() + 2);
+            quoted.push('"');
+            for c in text.chars() {
+                match c {
+                    '"' => quoted.push_str("\\\""),
+                    '\\' => quoted.push_str("\\\\"),
+                    '\n' => quoted.push_str("\\n"),
+                    '\r' => quoted.push_str("\\r"),
+                    '\t' => quoted.push_str("\\t"),
+                    other => quoted.push(other),
+                }
+            }
+            quoted.push('"');
+            quoted
+        }
+        _ => {
             let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
             format!("0x{hex}")
         }
@@ -125,21 +148,28 @@ fn format_bytes(bytes: &[u8]) -> String {
 
 /// Runs a session: reads lines from `input` until `exit` or end of input.
 /// The prompt is written only when `interactive` is true.
-pub fn run(input: impl BufRead, mut output: impl Write, interactive: bool) -> io::Result<()> {
+pub fn run(mut input: impl BufRead, mut output: impl Write, interactive: bool) -> io::Result<()> {
     let mut machine = StateMachine::new(MemStorage::new());
-    let mut lines = input.lines();
+    let mut buffer = Vec::new();
     loop {
         if interactive {
             write!(output, "{PROMPT}")?;
             output.flush()?;
         }
-        let Some(line) = lines.next() else {
+        buffer.clear();
+        if input.read_until(b'\n', &mut buffer)? == 0 {
             if interactive {
                 writeln!(output)?;
             }
             return Ok(());
+        }
+        let Ok(line) = std::str::from_utf8(&buffer) else {
+            writeln!(output, "error: the line is not valid UTF-8")?;
+            continue;
         };
-        match parse_line(&line?) {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        match parse_line(line) {
             Ok(Input::Command(command)) => {
                 writeln!(output, "{}", format_result(&machine.apply(command)))?
             }
@@ -194,6 +224,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_escapes() {
+        assert_eq!(
+            parse_line(r#"put t "a\tb\nc\rd""#),
+            Ok(put("t", "a\tb\nc\rd"))
+        );
+        assert!(parse_line(r#"put t "a\xb""#).is_err());
+    }
+
+    #[test]
+    fn printed_values_parse_back_to_the_same_bytes() {
+        for value in [
+            "plain",
+            "with space",
+            "quote \" and \\ backslash",
+            "tab\tnew\nline\rcr",
+            "",
+            "è ✓",
+        ] {
+            let printed = format_result(&Ok(Response::Value(Some(value.as_bytes().to_vec()))));
+            assert_eq!(
+                parse_line(&format!("put k {printed}")),
+                Ok(put("k", value)),
+                "{printed}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_malformed_lines() {
         assert!(parse_line("put x").is_err());
         assert!(parse_line("get").is_err());
@@ -218,10 +276,24 @@ mod tests {
             format_result(&Ok(Response::Value(Some(vec![0xff, 0x00])))),
             "0xff00"
         );
+        assert_eq!(
+            format_result(&Ok(Response::Value(Some(vec![b'a', 1])))),
+            "0x6101"
+        );
         assert_eq!(format_result(&Ok(Response::Value(None))), "(nil)");
         assert_eq!(format_result(&Ok(Response::Deleted(true))), "deleted");
         assert_eq!(format_result(&Ok(Response::Deleted(false))), "(not found)");
         assert_eq!(format_result(&Err(Error::EmptyKey)), "error: key is empty");
+    }
+
+    #[test]
+    fn invalid_utf8_line_is_an_error_and_the_session_continues() {
+        let mut output = Vec::new();
+        run(&b"put x \xff\nget x\n"[..], &mut output, false).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "error: the line is not valid UTF-8\n(nil)\n"
+        );
     }
 
     #[test]
