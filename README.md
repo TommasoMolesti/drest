@@ -44,6 +44,15 @@ Without options, data lives in memory for the length of the session. With `--dat
 $ cargo run -p drest-cli -- --data-dir ./data
 ```
 
+The deterministic simulator runs a whole cluster from a seed. For now it runs a replication protocol that is wrong on purpose, to show that the simulator finds bugs:
+
+```console
+$ cargo run -p drest-sim -- --seed 42 --trace run.jsonl
+$ cargo run -p drest-sim -- --seeds 0..1000
+```
+
+The same seed always gives the same run, byte for byte.
+
 ## Development
 
 Open the repository in [GitHub Codespaces](https://codespaces.new/TommasoMolesti/drest) or in VS Code with the Dev Containers extension: the container comes with Rust, Node and the GitHub CLI. To work locally instead, install [Rust](https://rustup.rs) and Node.js.
