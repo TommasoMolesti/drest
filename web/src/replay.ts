@@ -1,0 +1,146 @@
+// Computes what the cluster looks like at a given simulated time.
+
+import type { NodeId, Role, Trace, TraceEvent } from './trace'
+
+export interface NodeState {
+  id: NodeId
+  up: boolean
+  role: Role
+  term: number
+}
+
+export interface InFlightMessage {
+  id: number
+  from: NodeId
+  to: NodeId
+  type: string
+  /** Share of the trip already travelled, from 0 to 1. */
+  progress: number
+  /** True when the network will lose this message. */
+  doomed: boolean
+}
+
+export interface Snapshot {
+  nodes: NodeState[]
+  messages: InFlightMessage[]
+  /** Events that happened up to and including the current time. */
+  past: TraceEvent[]
+}
+
+interface MessageLife {
+  id: number
+  from: NodeId
+  to: NodeId
+  type: string
+  sentAt: number
+  endedAt: number | null
+  dropped: boolean
+}
+
+export function endTime(trace: Trace): number {
+  return trace.events.length === 0 ? 0 : trace.events[trace.events.length - 1].t
+}
+
+/** Times at which at least one event happens, in increasing order. */
+export function eventTimes(trace: Trace): number[] {
+  return [...new Set(trace.events.map((event) => event.t))]
+}
+
+export function snapshotAt(trace: Trace, time: number): Snapshot {
+  const nodes = new Map<NodeId, NodeState>(
+    trace.header.nodes.map((id) => [id, { id, up: false, role: 'follower', term: 0 }]),
+  )
+  const lives = new Map<number, MessageLife>()
+  const past: TraceEvent[] = []
+
+  for (const event of trace.events) {
+    if (event.t <= time) {
+      past.push(event)
+      applyToNode(nodes, event)
+    }
+    trackMessage(lives, event)
+  }
+
+  const messages: InFlightMessage[] = []
+  for (const life of lives.values()) {
+    if (life.sentAt > time || life.endedAt === null || life.endedAt <= time) {
+      continue
+    }
+    const duration = Math.max(life.endedAt - life.sentAt, 1)
+    messages.push({
+      id: life.id,
+      from: life.from,
+      to: life.to,
+      type: life.type,
+      progress: (time - life.sentAt) / duration,
+      doomed: life.dropped,
+    })
+  }
+
+  return { nodes: [...nodes.values()], messages, past }
+}
+
+function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
+  const node = nodes.get(event.node)
+  if (!node) {
+    return
+  }
+  switch (event.kind) {
+    case 'node_started':
+    case 'node_restarted':
+      node.up = true
+      break
+    case 'node_crashed':
+      node.up = false
+      break
+    case 'role_changed':
+      node.role = event.role
+      node.term = event.term
+      break
+    default:
+      break
+  }
+}
+
+function trackMessage(lives: Map<number, MessageLife>, event: TraceEvent) {
+  if (event.kind === 'message_sent') {
+    lives.set(event.id, {
+      id: event.id,
+      from: event.node,
+      to: event.to,
+      type: event.type,
+      sentAt: event.t,
+      endedAt: null,
+      dropped: false,
+    })
+  } else if (event.kind === 'message_delivered' || event.kind === 'message_dropped') {
+    const life = lives.get(event.id)
+    if (life) {
+      life.endedAt = event.t
+      life.dropped = event.kind === 'message_dropped'
+    }
+  }
+}
+
+export function describe(event: TraceEvent): string {
+  switch (event.kind) {
+    case 'node_started':
+      return `node ${event.node} started`
+    case 'node_crashed':
+      return `node ${event.node} crashed`
+    case 'node_restarted':
+      return `node ${event.node} restarted`
+    case 'message_sent':
+      return `${event.node} → ${event.to}: ${event.type} #${event.id}`
+    case 'message_delivered':
+      return `#${event.id} delivered to ${event.node}`
+    case 'message_dropped':
+      return `#${event.id} to ${event.node} lost`
+    case 'role_changed':
+      return `node ${event.node} is ${event.role} in term ${event.term}`
+    case 'client_request':
+      return `client → ${event.node}: ${event.op} ${event.key}${event.value === undefined ? '' : ` = ${event.value}`}`
+    case 'client_response':
+      return `${event.node} → client: ${event.ok ? 'ok' : 'error'}${event.value == null ? '' : ` ${event.value}`}`
+  }
+}
