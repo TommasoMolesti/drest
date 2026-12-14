@@ -123,5 +123,5 @@ Three pull requests, each working on its own:
 ## Done when
 
 - [ ] The oracle above is implemented and passes in CI.
-- [ ] The demo works by hand: in the visualizer, **Find a bug** finds a seed, and the timeline shows node 1 confirming a write, crashing, and node 2 answering without it.
+- [ ] The demo works by hand: in the visualizer, **Find a bug** finds a seed, and the timeline shows one node confirming a write and, later, another node answering without it. (Changed on 2026-12-14 by the maintainer: the simulator finds this lost write in both directions, and the demo shows the first seed it finds.)
 - [ ] The issues for this milestone are closed by pull requests that went through the review flow.
