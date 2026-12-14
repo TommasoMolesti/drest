@@ -178,14 +178,24 @@ proptest! {
 /// the unsynced bytes, and process death.
 #[test]
 fn a_crash_at_every_step_of_a_compaction_keeps_acknowledged_writes() {
-    // Three tables, and a memtable one write away from a flush.
+    // Three tables, and a memtable one write away from a flush. Some keys
+    // are deleted along the way, so the tables hold tombstones that hide
+    // values in older tables, and the compaction must drop both.
     let mut base = MemDisk::new();
     let mut model = Model::new();
     let mut storage = LsmStorage::open_with(&mut base, options()).unwrap();
+    let mut deleted = 0;
     let mut i = 0u8;
     loop {
         let key = KEYS[usize::from(i) % KEYS.len()];
         let value = vec![i; 40];
+        if i % 4 == 2 && model.contains_key(key) {
+            assert!(storage.delete(key).unwrap());
+            model.remove(key);
+            deleted += 1;
+            i = i.wrapping_add(1);
+            continue;
+        }
         let tables_before = storage.table_count();
         let mut probe = storage.disk_mut().clone();
         // Stop before the write that would make the fourth table.
@@ -200,6 +210,11 @@ fn a_crash_at_every_step_of_a_compaction_keeps_acknowledged_writes() {
         model.insert(key.to_vec(), value);
         i = i.wrapping_add(1);
     }
+    assert!(deleted >= 3, "only {deleted} deletes before the compaction");
+    assert!(
+        model.len() < KEYS.len(),
+        "some key must be deleted when the compaction runs"
+    );
     drop(storage);
 
     let key = KEYS[usize::from(i) % KEYS.len()];
