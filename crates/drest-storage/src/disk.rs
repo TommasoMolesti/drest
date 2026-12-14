@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use crate::StorageError;
@@ -28,6 +28,10 @@ pub trait Disk {
 
     /// Reads a whole file.
     fn read(&mut self, name: &str) -> Result<Vec<u8>, StorageError>;
+
+    /// Reads `len` bytes of a file starting at `offset`. Fails if the file
+    /// is shorter.
+    fn read_at(&mut self, name: &str, offset: u64, len: usize) -> Result<Vec<u8>, StorageError>;
 
     /// Cuts a file down to `len` bytes.
     fn truncate(&mut self, name: &str, len: u64) -> Result<(), StorageError>;
@@ -62,6 +66,10 @@ impl<D: Disk + ?Sized> Disk for &mut D {
 
     fn read(&mut self, name: &str) -> Result<Vec<u8>, StorageError> {
         (**self).read(name)
+    }
+
+    fn read_at(&mut self, name: &str, offset: u64, len: usize) -> Result<Vec<u8>, StorageError> {
+        (**self).read_at(name, offset, len)
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> Result<(), StorageError> {
@@ -158,6 +166,14 @@ impl Disk for FsDisk {
 
     fn read(&mut self, name: &str) -> Result<Vec<u8>, StorageError> {
         Ok(fs::read(self.path(name)?)?)
+    }
+
+    fn read_at(&mut self, name: &str, offset: u64, len: usize) -> Result<Vec<u8>, StorageError> {
+        let mut file = File::open(self.path(name)?)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut buffer = vec![0; len];
+        file.read_exact(&mut buffer)?;
+        Ok(buffer)
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> Result<(), StorageError> {
@@ -364,6 +380,21 @@ impl Disk for MemDisk {
         Ok(self.file(name)?.data.clone())
     }
 
+    fn read_at(&mut self, name: &str, offset: u64, len: usize) -> Result<Vec<u8>, StorageError> {
+        self.check()?;
+        let data = &self.file(name)?.data;
+        usize::try_from(offset)
+            .ok()
+            .and_then(|start| data.get(start..start.checked_add(len)?))
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| {
+                StorageError::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("{name:?} has no {len} bytes at offset {offset}"),
+                )
+            })
+    }
+
     fn truncate(&mut self, name: &str, len: u64) -> Result<(), StorageError> {
         self.file(name)?;
         if self.begin_change()? {
@@ -432,6 +463,17 @@ mod tests {
             assert!(disk.create(name).is_err(), "{name:?}");
         }
         disk.create("000001.log").unwrap();
+    }
+
+    #[test]
+    fn read_at_reads_a_range() {
+        let mut disk = MemDisk::new();
+        disk.create("f").unwrap();
+        disk.append("f", b"hello world").unwrap();
+        assert_eq!(disk.read_at("f", 6, 5).unwrap(), b"world");
+        assert_eq!(disk.read_at("f", 11, 0).unwrap(), b"");
+        assert!(disk.read_at("f", 6, 6).is_err());
+        assert!(disk.read_at("f", u64::MAX, 1).is_err());
     }
 
     #[test]
@@ -530,6 +572,8 @@ mod tests {
         disk.sync("a").unwrap();
         disk.sync_dir().unwrap();
         assert_eq!(disk.read("a").unwrap(), b"hello world");
+        assert_eq!(disk.read_at("a", 6, 5).unwrap(), b"world");
+        assert!(disk.read_at("a", 6, 6).is_err());
         disk.truncate("a", 5).unwrap();
         assert_eq!(disk.read("a").unwrap(), b"hello");
         disk.rename("a", "c").unwrap();

@@ -4,13 +4,21 @@
 
 use std::collections::BTreeMap;
 
-use drest_storage::{LsmStorage, MemDisk, Storage};
+use drest_storage::{LsmStorage, MemDisk, Options, Storage};
 use proptest::prelude::*;
 
 /// A small key space, so that sequences overwrite and delete the same keys.
 pub const KEYS: &[&[u8]] = &[b"a", b"b", b"c", b"ab", b"", &[0, 255]];
 
 pub type Model = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// A memtable of a few hundred bytes, so that flushes to SSTables happen
+/// every few writes.
+pub fn options() -> Options {
+    Options {
+        memtable_limit: 256,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Op {

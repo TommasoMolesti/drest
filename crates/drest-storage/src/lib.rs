@@ -6,8 +6,12 @@
 //! does not change. All file access goes through the [`Disk`] trait, so tests
 //! and the simulator can replace the real file system with [`MemDisk`].
 
+mod bloom;
+mod bytes;
 mod disk;
 mod lsm;
+mod manifest;
+mod sstable;
 mod wal;
 
 use std::collections::BTreeMap;
@@ -15,7 +19,7 @@ use std::fmt;
 use std::io;
 
 pub use disk::{Disk, FsDisk, MemDisk};
-pub use lsm::LsmStorage;
+pub use lsm::{LsmStorage, Options};
 
 /// An error reported by a storage engine.
 ///
