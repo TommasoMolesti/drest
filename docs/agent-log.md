@@ -13,6 +13,13 @@ Each entry:
 - **Rule changed:** what changed in AGENTS.md, review.md or the oracles, if anything
 ```
 
+## 2026-12-14: minimum Rust version and client escapes out of step
+
+- **What went wrong:** in #8 the author agent used let chains (stable since Rust 1.88) while declaring `rust-version = "1.85"`, and printed values with Rust's debug escaping, which the client's own parser did not accept, so a printed value pasted back stored different bytes. It also let one line of invalid UTF-8 end the whole session, and designed `Storage::get` with `&self`, which a stateful disk engine would have had to work around.
+- **How it was caught:** review of #8 by the reviewer agent (four minor findings).
+- **Fix:** #8 raises `rust-version` to 1.88, makes `get` take `&mut self`, prints only escapes the parser accepts (with a round-trip test), and reports invalid UTF-8 as an error line.
+- **Rule changed:** none. CI builds only on stable, so the minimum version is not checked automatically; worth a CI job if it happens again.
+
 ## 2026-12-14: visualizer logic shipped without tests
 
 - **What went wrong:** the author agent added the trace parser and replay logic of the visualizer with no automated tests, against the rule in `AGENTS.md`. Without tests, two edge cases went unnoticed: messages still in flight at the end of a trace were not drawn, and a restarted node kept the role it had before crashing.
