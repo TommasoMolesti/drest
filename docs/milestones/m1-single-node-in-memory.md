@@ -1,6 +1,6 @@
 # Milestone 1: Single node, in memory
 
-**Status:** approved on 2026-12-14, in progress.
+**Status:** done on 2026-12-14.
 
 ## Goal
 
@@ -78,6 +78,6 @@ Persistence (milestone 2), networking, multiple nodes, the simulator, traces fro
 
 ## Done when
 
-- [ ] The oracle above is implemented and passes in CI.
-- [ ] `drest` runs the example session above.
-- [ ] The issue for this milestone is closed by a pull request that went through the review flow.
+- [x] The oracle above is implemented and passes in CI.
+- [x] `drest` runs the example session above.
+- [x] The issue for this milestone is closed by a pull request that went through the review flow (#7 → #8, two review rounds).
