@@ -10,7 +10,7 @@ Drest is written by LLM agents. These rules apply to every agent that works on t
 
 ## Workflow
 
-Follow [`docs/workflow.md`](docs/workflow.md): one issue, one branch, one small pull request. When asked to review, follow [`docs/review.md`](docs/review.md).
+Follow [`docs/workflow.md`](docs/workflow.md). Small documentation and housekeeping changes go directly to `main` when the maintainer asks; code goes through one branch and one pull request per issue, grouping several commits on the same topic. When asked to review, follow [`docs/review.md`](docs/review.md).
 
 ## Standards
 
