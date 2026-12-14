@@ -1,0 +1,11 @@
+[package]
+name = "drest-core"
+description = "Key-value state machine and types shared by all Drest crates."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]

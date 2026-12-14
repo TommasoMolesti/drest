@@ -1,0 +1,11 @@
+[package]
+name = "drest-wasm"
+description = "WebAssembly bindings that let the Drest visualizer run the simulator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
