@@ -9,3 +9,5 @@ mod tests {
         assert_eq!(env!("CARGO_PKG_NAME"), "drest-core");
     }
 }
+
+pub fn  badly_formatted( )->u8{ 1 }
