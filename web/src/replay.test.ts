@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest'
+import { NOMINAL_TRIP_MS, endTime, eventTimes, snapshotAt } from './replay'
+import { parseTrace, TraceError } from './trace'
+import electionTrace from '../public/traces/election.jsonl?raw'
+
+const HEADER = '{"format":"drest-trace","version":0,"nodes":[1,2],"seed":null}'
+
+function trace(...events: object[]) {
+  return parseTrace([HEADER, ...events.map((event) => JSON.stringify(event))].join('\n'))
+}
+
+describe('parseTrace', () => {
+  it('reads the header and the events', () => {
+    const parsed = trace({ t: 0, kind: 'node_started', node: 1 })
+    expect(parsed.header.nodes).toEqual([1, 2])
+    expect(parsed.events).toHaveLength(1)
+  })
+
+  it('rejects an empty trace', () => {
+    expect(() => parseTrace('')).toThrow(TraceError)
+  })
+
+  it('rejects a file that is not a drest trace', () => {
+    expect(() => parseTrace('{"format":"other","version":0}')).toThrow(TraceError)
+  })
+
+  it('rejects an unknown version', () => {
+    expect(() => parseTrace('{"format":"drest-trace","version":1,"nodes":[],"seed":null}')).toThrow(
+      /Unsupported trace version 1/,
+    )
+  })
+
+  it('rejects invalid JSON with its line number', () => {
+    expect(() => parseTrace(`${HEADER}\n{not json`)).toThrow(/Line 2/)
+  })
+
+  it('rejects time going backwards', () => {
+    expect(() =>
+      trace({ t: 10, kind: 'node_started', node: 1 }, { t: 5, kind: 'node_started', node: 2 }),
+    ).toThrow(/time goes backwards/)
+  })
+})
+
+describe('snapshotAt', () => {
+  it('starts with every node down, as a follower in term 0', () => {
+    const snapshot = snapshotAt(trace(), 0)
+    expect(snapshot.nodes).toEqual([
+      { id: 1, up: false, role: 'follower', term: 0 },
+      { id: 2, up: false, role: 'follower', term: 0 },
+    ])
+  })
+
+  it('places a delivered message along its trip', () => {
+    const parsed = trace(
+      { t: 0, kind: 'message_sent', node: 1, id: 1, to: 2, type: 'RequestVote' },
+      { t: 10, kind: 'message_delivered', node: 2, id: 1 },
+    )
+    expect(snapshotAt(parsed, 5).messages).toEqual([
+      { id: 1, from: 1, to: 2, type: 'RequestVote', progress: 0.5, doomed: false },
+    ])
+    expect(snapshotAt(parsed, 10).messages).toEqual([])
+  })
+
+  it('marks a message the network will lose', () => {
+    const parsed = trace(
+      { t: 0, kind: 'message_sent', node: 1, id: 1, to: 2, type: 'AppendEntries' },
+      { t: 10, kind: 'message_dropped', node: 2, id: 1 },
+    )
+    expect(snapshotAt(parsed, 5).messages[0].doomed).toBe(true)
+  })
+
+  it('keeps showing a message that never arrives, short of its recipient', () => {
+    const parsed = trace({ t: 0, kind: 'message_sent', node: 1, id: 1, to: 2, type: 'RequestVote' })
+    expect(snapshotAt(parsed, NOMINAL_TRIP_MS / 2).messages[0].progress).toBe(0.5)
+    expect(snapshotAt(parsed, NOMINAL_TRIP_MS * 10).messages[0].progress).toBe(0.9)
+  })
+
+  it('restarts a crashed leader as a follower that keeps its term', () => {
+    const parsed = trace(
+      { t: 0, kind: 'node_started', node: 1 },
+      { t: 1, kind: 'role_changed', node: 1, role: 'leader', term: 3 },
+      { t: 2, kind: 'node_crashed', node: 1 },
+      { t: 3, kind: 'node_restarted', node: 1 },
+    )
+    expect(snapshotAt(parsed, 2).nodes[0]).toMatchObject({ up: false, role: 'leader', term: 3 })
+    expect(snapshotAt(parsed, 3).nodes[0]).toEqual({ id: 1, up: true, role: 'follower', term: 3 })
+  })
+
+  it('lists only the events up to the given time', () => {
+    const parsed = trace({ t: 0, kind: 'node_started', node: 1 }, { t: 7, kind: 'node_started', node: 2 })
+    expect(snapshotAt(parsed, 6).past).toHaveLength(1)
+    expect(eventTimes(parsed)).toEqual([0, 7])
+    expect(endTime(parsed)).toBe(7)
+  })
+})
+
+describe('sample election trace', () => {
+  const parsed = parseTrace(electionTrace)
+
+  it('ends with node 3 as the only leader, in term 2', () => {
+    const nodes = snapshotAt(parsed, endTime(parsed)).nodes
+    expect(nodes.filter((node) => node.role === 'leader').map((node) => node.id)).toEqual([3])
+    expect(nodes.every((node) => node.up && node.term === 2)).toBe(true)
+  })
+
+  it('never has two leaders in the same term', () => {
+    for (const time of eventTimes(parsed)) {
+      const leaders = snapshotAt(parsed, time).nodes.filter((node) => node.up && node.role === 'leader')
+      const terms = leaders.map((node) => node.term)
+      expect(new Set(terms).size).toBe(terms.length)
+    }
+  })
+})
