@@ -1,18 +1,21 @@
 //! Storage engines for Drest.
 //!
 //! A [`Storage`] keeps byte-string keys and values. Milestone 1 provides
-//! [`MemStorage`], kept in memory; milestone 2 adds `LsmStorage`, an
+//! [`MemStorage`], kept in memory; milestone 2 adds [`LsmStorage`], an
 //! LSM-tree on disk that implements the same trait, so the rest of Drest
 //! does not change. All file access goes through the [`Disk`] trait, so tests
 //! and the simulator can replace the real file system with [`MemDisk`].
 
 mod disk;
+mod lsm;
+mod wal;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
 pub use disk::{Disk, FsDisk, MemDisk};
+pub use lsm::LsmStorage;
 
 /// An error reported by a storage engine.
 ///
@@ -30,6 +33,12 @@ impl StorageError {
             kind,
             message: message.into(),
         }
+    }
+
+    /// Data on disk is damaged: a checksum does not match or a record
+    /// cannot be decoded.
+    pub(crate) fn corruption(message: impl Into<String>) -> Self {
+        Self::new(io::ErrorKind::InvalidData, message)
     }
 
     /// The kind of I/O error behind this error.
