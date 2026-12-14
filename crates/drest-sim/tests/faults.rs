@@ -352,3 +352,66 @@ fn messages_to_an_ended_life_are_lost_even_after_a_quick_restart() {
         assert!(report.stats.restarts > 0, "seed {seed}");
     }
 }
+
+/// Answers every request at once.
+struct Echo;
+
+impl Node for Echo {
+    type Message = Nothing;
+
+    fn on_start<C: Context<Nothing>>(&mut self, _ctx: &mut C) {}
+
+    fn on_message<C: Context<Nothing>>(&mut self, _ctx: &mut C, _from: NodeId, _m: Nothing) {}
+
+    fn on_timer<C: Context<Nothing>>(&mut self, _ctx: &mut C, _timer: TimerId) {}
+
+    fn on_request<C: Context<Nothing>>(&mut self, ctx: &mut C, request: RequestId, _c: Command) {
+        ctx.respond(request, Ok(drest_core::Response::Ok));
+    }
+}
+
+#[test]
+fn client_requests_to_an_ended_life_are_lost_even_after_a_quick_restart() {
+    let mut checked = 0;
+    for seed in 0..20 {
+        let mut config = Config::new(seed);
+        config.duration = 3_000;
+        config.trace = true;
+        config.min_delay = 5;
+        config.max_delay = 50;
+        config.client_timeout = 101;
+        config.min_downtime = 1;
+        config.max_downtime = 10;
+        let trace = run(&config, |_, _| Echo).trace.unwrap();
+
+        // When each request was sent, and when each node last started.
+        let mut sent_at = std::collections::BTreeMap::new();
+        let mut started_at = std::collections::BTreeMap::new();
+        for line in trace.lines().skip(1) {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            let t = event["t"].as_u64().unwrap();
+            let node = event["node"].as_u64();
+            match event["kind"].as_str().unwrap() {
+                "node_started" | "node_restarted" => {
+                    started_at.insert(node.unwrap(), t);
+                }
+                "client_request" => {
+                    sent_at.insert(event["id"].as_u64().unwrap(), t);
+                }
+                "client_response" => {
+                    let sent = sent_at[&event["id"].as_u64().unwrap()];
+                    let started = started_at[&node.unwrap()];
+                    assert!(
+                        sent >= started,
+                        "seed {seed}: node {} answered a request sent at {sent} \
+                         to the life that ended before its restart at {started}",
+                        node.unwrap()
+                    );
+                    checked += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(checked > 1000, "only {checked} answers checked");
+}
