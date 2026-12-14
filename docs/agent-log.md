@@ -13,6 +13,13 @@ Each entry:
 - **Rule changed:** what changed in AGENTS.md, review.md or the oracles, if anything
 ```
 
+## 2026-12-14: acknowledged writes lost after a process death
+
+- **What went wrong:** in #12 the author agent synced the directory only when `open` created the log, and synced the log only when `open` cut off a torn tail. A process that died at the wrong moment left either a log whose name was not durable, or an unacknowledged write sitting in the operating system's cache. The next `open` acknowledged or served those writes, and a later power failure could erase them.
+- **How it was caught:** the reviewer agent found the missing directory sync by reading the code. The crash oracle could not see it, because it only simulated power failures between operations. Once the oracle also simulated process deaths and failures inside `open`, it found the second bug, the unsynced replay, within a fraction of a second.
+- **Fix:** #12 syncs the directory and every replayed log on each `open`, and extends the crash oracle; with either fix reverted, the oracle now fails.
+- **Rule changed:** none in `AGENTS.md`. Lesson for the oracles of later milestones: model every kind of crash (process and machine), and inject failures into recovery as well as into normal operation.
+
 ## 2026-12-14: minimum Rust version and client escapes out of step
 
 - **What went wrong:** in #8 the author agent used let chains (stable since Rust 1.88) while declaring `rust-version = "1.85"`, and printed values with Rust's debug escaping, which the client's own parser did not accept, so a printed value pasted back stored different bytes. It also let one line of invalid UTF-8 end the whole session, and designed `Storage::get` with `&self`, which a stateful disk engine would have had to work around.

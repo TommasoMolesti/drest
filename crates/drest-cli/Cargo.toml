@@ -15,3 +15,6 @@ path = "src/main.rs"
 [dependencies]
 drest-core.workspace = true
 drest-storage.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

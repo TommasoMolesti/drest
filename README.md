@@ -38,7 +38,11 @@ drest> get x
 drest> exit
 ```
 
-Data lives in memory for the length of the session; persistence comes with milestone 2.
+Without options, data lives in memory for the length of the session. With `--data-dir`, it is kept on disk and survives restarts and crashes:
+
+```console
+$ cargo run -p drest-cli -- --data-dir ./data
+```
 
 ## Development
 

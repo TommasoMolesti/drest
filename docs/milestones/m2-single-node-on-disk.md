@@ -54,6 +54,10 @@ The maintainer owns these; agents may not weaken them.
 3. **Corruption test:** flipping a byte in the middle of the log or of an SSTable makes start fail with an error; it never returns wrong data silently.
 4. **Process crash test (the demo):** an integration test starts `drest --data-dir`, writes keys, kills the process with `SIGKILL` (Linux and macOS only), starts it again and reads back every write it had confirmed.
 
+## Known limits
+
+- A bad record header followed only by zero bytes up to the end of the log is treated as a write interrupted by a crash, since some file systems leave such a zero fill after a power failure. If the medium instead zeroed out several acknowledged records starting exactly at a record boundary, they would be dropped without an error. This is unlikely and cannot be told apart from a zero fill with this log format.
+
 ## Out of scope
 
 Range scans, snapshots of the state, multiple compaction levels, compression, background threads, tuning for speed.
