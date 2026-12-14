@@ -12,24 +12,24 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 
 ### 1. Agent guidelines
 
-- [ ] `AGENTS.md` at the root: the rules every agent follows. `CLAUDE.md` only points to it.
-- [ ] Standards rule: always use the most common convention of the ecosystem (Cargo layout, rustfmt and clippy defaults, Conventional Commits, Nygard ADRs, GitHub templates) unless an ADR explains why not.
-- [ ] Ownership rule: the human owns `docs/` (specs, decisions, invariants) and the oracles; agents may propose changes there only in a separate PR that the human approves.
-- [ ] Determinism rules, enforced from day one even before the simulator exists:
+- [x] `AGENTS.md` at the root: the rules every agent follows. `CLAUDE.md` only points to it.
+- [x] Standards rule: always use the most common convention of the ecosystem (Cargo layout, rustfmt and clippy defaults, Conventional Commits, Nygard ADRs, GitHub templates) unless an ADR explains why not.
+- [x] Ownership rule: the human owns `docs/` (specs, decisions, invariants) and the oracles; agents may propose changes there only in a separate PR that the human approves.
+- [x] Determinism rules, enforced from day one even before the simulator exists:
   - no wall-clock time (`std::time::SystemTime`, `Instant`) outside a `Clock` interface;
   - no threads, async runtimes or OS randomness outside interfaces the simulator can replace;
   - no iteration over `HashMap`/`HashSet` where order can leak into behaviour (use `BTreeMap` or a seeded hasher);
   - all I/O (network, disk) goes through traits.
-- [ ] Code rules: `cargo fmt`, `cargo clippy -- -D warnings`, no `unsafe` without a decision record, every change ships with tests.
-- [ ] Commit rules: Conventional Commits in English (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`, `ci:`), optional scope such as `feat(storage):`.
-- [ ] Agent log rule: when an agent's mistake is caught by CI, review or the simulator, it is recorded in `docs/agent-log.md` (what went wrong, how it was caught, what rule changed).
+- [x] Code rules: `cargo fmt`, `cargo clippy -- -D warnings`, no `unsafe` without a decision record, every change ships with tests.
+- [x] Commit rules: Conventional Commits in English (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`, `ci:`), optional scope such as `feat(storage):`.
+- [x] Agent log rule: when an agent's mistake is caught by CI, review or the simulator, it is recorded in `docs/agent-log.md` (what went wrong, how it was caught, what rule changed).
 
 ### 2. Issue-to-merge workflow
 
-- [ ] Issue template with: context, specification, acceptance criteria, oracle (which test or invariant proves it), out of scope.
-- [ ] Pull request template with: summary in plain language, how it was tested, link to the issue, risks.
-- [ ] Flow written down in `docs/workflow.md`: issue → agent branch → PR → CI → reviewer agent → fixes until the review passes → human merge ([ADR 8](../adr/0008-agents-review-before-the-human-merges.md)).
-- [ ] Reviewer agent instructions: what to check (issue, ADRs, `AGENTS.md`, determinism rules, tests) and how to report findings.
+- [x] Issue template with: context, specification, acceptance criteria, oracle (which test or invariant proves it), out of scope.
+- [x] Pull request template with: summary in plain language, how it was tested, link to the issue, risks.
+- [x] Flow written down in `docs/workflow.md`: issue → agent branch → PR → CI → reviewer agent → fixes until the review passes → human merge ([ADR 8](../adr/0008-agents-review-before-the-human-merges.md)).
+- [x] Reviewer agent instructions: what to check (issue, ADRs, `AGENTS.md`, determinism rules, tests) and how to report findings.
 - [ ] A trivial first issue closed end to end through the flow, as a test of the flow itself.
 
 ### 3. Repository skeleton
@@ -49,8 +49,8 @@ Modern, but only what a serious project actually needs.
 
 - [x] `LICENSE-MIT` and `LICENSE-APACHE` ([ADR 7](../adr/0007-license-under-mit-or-apache-2.md)).
 - [ ] `license = "MIT OR Apache-2.0"` in every `Cargo.toml`.
-- [ ] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
-- [ ] Issue and PR templates in `.github/` (see section 2).
+- [x] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
+- [x] Issue and PR templates in `.github/` (see section 2).
 - [ ] README badges for CI and license once CI exists.
 - [ ] Nothing else until there is a reason (no code of conduct, security policy or changelog before there are users).
 
