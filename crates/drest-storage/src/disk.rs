@@ -45,6 +45,46 @@ pub trait Disk {
     fn sync_dir(&mut self) -> Result<(), StorageError>;
 }
 
+/// Lets a function that takes a disk by value work on a borrowed one, as
+/// `std::io::Write` does for `&mut W`.
+impl<D: Disk + ?Sized> Disk for &mut D {
+    fn list(&mut self) -> Result<Vec<String>, StorageError> {
+        (**self).list()
+    }
+
+    fn create(&mut self, name: &str) -> Result<(), StorageError> {
+        (**self).create(name)
+    }
+
+    fn append(&mut self, name: &str, data: &[u8]) -> Result<(), StorageError> {
+        (**self).append(name, data)
+    }
+
+    fn read(&mut self, name: &str) -> Result<Vec<u8>, StorageError> {
+        (**self).read(name)
+    }
+
+    fn truncate(&mut self, name: &str, len: u64) -> Result<(), StorageError> {
+        (**self).truncate(name, len)
+    }
+
+    fn sync(&mut self, name: &str) -> Result<(), StorageError> {
+        (**self).sync(name)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), StorageError> {
+        (**self).rename(from, to)
+    }
+
+    fn delete(&mut self, name: &str) -> Result<(), StorageError> {
+        (**self).delete(name)
+    }
+
+    fn sync_dir(&mut self) -> Result<(), StorageError> {
+        (**self).sync_dir()
+    }
+}
+
 /// Accepts only plain file names: ASCII letters, digits, `.`, `_` and `-`,
 /// not starting with a dot. This keeps every file inside the directory.
 fn check_name(name: &str) -> Result<(), StorageError> {
@@ -218,6 +258,14 @@ impl MemDisk {
             }
             file.synced = file.data.clone();
         }
+        self.failed = false;
+        self.fail_after = None;
+    }
+
+    /// Simulates the process dying while the machine stays up: the
+    /// operating system keeps everything written so far, synced or not, so
+    /// nothing is lost. Failures are turned off.
+    pub fn restart_process(&mut self) {
         self.failed = false;
         self.fail_after = None;
     }

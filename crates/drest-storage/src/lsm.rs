@@ -80,10 +80,13 @@ impl<D: Disk> LsmStorage<D> {
                 let name = log_name(1);
                 disk.create(&name)?;
                 disk.sync(&name)?;
-                disk.sync_dir()?;
                 name
             }
         };
+        // Always, not only after creating the log: an earlier process may
+        // have created it and died before syncing the directory, and then
+        // the log's name, and every write in it, would not be durable.
+        disk.sync_dir()?;
 
         Ok(Self {
             disk,
@@ -204,6 +207,27 @@ mod tests {
         storage.put(b"z".to_vec(), b"3".to_vec()).unwrap();
         let mut storage = reopen(storage);
         assert_eq!(storage.get(b"z").unwrap(), Some(b"3".to_vec()));
+    }
+
+    #[test]
+    fn a_log_left_by_an_interrupted_open_becomes_durable() {
+        // Every point where the first open can die, followed by a restart
+        // of the process and then a power failure.
+        for ops in 0..4 {
+            let mut disk = MemDisk::new();
+            disk.fail_after(Some(ops));
+            let _ = LsmStorage::open(&mut disk);
+            disk.restart_process();
+            let mut storage = LsmStorage::open(&mut disk).unwrap();
+            storage.put(b"x".to_vec(), b"1".to_vec()).unwrap();
+            disk.crash(|_| 0);
+            let mut storage = LsmStorage::open(&mut disk).unwrap();
+            assert_eq!(
+                storage.get(b"x").unwrap(),
+                Some(b"1".to_vec()),
+                "failure after {ops} changes"
+            );
+        }
     }
 
     #[test]
