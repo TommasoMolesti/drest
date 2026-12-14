@@ -59,7 +59,8 @@ Modern, but only what a serious project actually needs.
 
 - [x] GitHub Actions on every push and PR: format check, clippy, tests, WebAssembly build, visualizer build.
 - [x] `main` protected by the "Protect main" ruleset: no force pushes, no deletion (direct commits stay allowed, [ADR 9](../adr/0009-commit-small-changes-directly-and-group-pull-requests.md)).
-- [ ] Add a required status check to the ruleset once CI exists, so pull requests merge only with CI green.
+- [x] "Require CI" ruleset: pull requests merge only when the Rust and Visualizer jobs pass. Repository admins bypass it, so direct commits ([ADR 9](../adr/0009-commit-small-changes-directly-and-group-pull-requests.md)) still work.
+- [x] Only merge commits are allowed on GitHub (no squash, no rebase), so signed commits reach `main` unchanged.
 - [ ] Later milestones add simulation runs over many seeds; the CI layout leaves room for it.
 
 ### 5. Trace format, version 0
