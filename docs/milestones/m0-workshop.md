@@ -66,11 +66,11 @@ Modern, but only what a serious project actually needs.
 
 The trace is the contract between the simulator and the visualizer. It must be defined before either side grows.
 
-- [ ] Specified in `docs/trace-format.md`.
-- [ ] One event per line, each with: simulated time, node id, event kind, payload.
-- [ ] First event kinds: node started, node crashed, node restarted, message sent, message delivered, message dropped, state changed (follower, candidate, leader), client request, client response.
-- [ ] Versioned from the start (`"version": 0` in the header), so old traces stay readable.
-- [ ] A hand-written sample trace in `web/fixtures/` showing an election.
+- [x] Specified in [`docs/trace-format.md`](../trace-format.md), encoded as JSON Lines ([ADR 11](../adr/0011-encode-traces-as-json-lines.md)).
+- [x] One event per line, each with: simulated time, node id, event kind, payload.
+- [x] First event kinds: node started, node crashed, node restarted, message sent, message delivered, message dropped, state changed (follower, candidate, leader), client request, client response.
+- [x] Versioned from the start (`"version": 0` in the header), so old traces stay readable.
+- [ ] A hand-written sample trace in `web/public/traces/` showing an election.
 
 ### 6. Visualizer skeleton
 
@@ -94,12 +94,5 @@ The trace is the contract between the simulator and the visualizer. It must be d
 | Where agents run | Claude Code sessions, local when the maintainer is at the computer and cloud for longer work |
 | Budget and time | A few hours a week from the maintainer; agents run on a personal Claude subscription with no extra spend, so issues stay small and the pace follows the usage limits |
 | Repository visibility | Public from the start: the process is part of the result |
-
-## Open questions
-
-Technical choices, to be settled by an ADR during this milestone following the standards rule.
-
-| Question | Options | Notes |
-| --- | --- | --- |
-| Visualizer stack | Plain TypeScript with canvas or SVG, or a small framework (Svelte, React) | Keep it small; the engine is the WebAssembly part |
-| Trace encoding | JSON Lines (readable) or binary (compact) | JSON Lines first; revisit if traces get too large |
+| Visualizer stack | React, Vite and TypeScript, drawing with SVG ([ADR 10](../adr/0010-build-the-visualizer-with-react-vite-and-typescript.md)) |
+| Trace encoding | JSON Lines ([ADR 11](../adr/0011-encode-traces-as-json-lines.md)) |
