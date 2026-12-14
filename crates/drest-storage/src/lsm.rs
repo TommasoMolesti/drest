@@ -64,8 +64,12 @@ impl<D: Disk> LsmStorage<D> {
                     )));
                 }
                 disk.truncate(name, replay.valid_len as u64)?;
-                disk.sync(name)?;
             }
+            // Always: what was just read may exist only in the operating
+            // system's cache, left by a process that died before syncing.
+            // It is about to become visible to readers, so it must survive
+            // a power failure from now on.
+            disk.sync(name)?;
             for record in replay.records {
                 match record {
                     Record::Put { key, value } => memtable.insert(key, Some(value)),
