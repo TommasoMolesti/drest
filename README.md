@@ -51,7 +51,12 @@ $ cargo run -p drest-sim -- --seed 42 --trace run.jsonl
 $ cargo run -p drest-sim -- --seeds 0..1000
 ```
 
-The same seed always gives the same run, byte for byte.
+The same seed always gives the same run, byte for byte. The visualizer runs the same simulator in the browser, compiled to WebAssembly, and can search for a seed that loses a write (needs Node.js and `wasm-pack`, see [`web/README.md`](web/README.md)):
+
+```console
+$ npm --prefix web ci
+$ npm --prefix web run dev
+```
 
 ## Development
 

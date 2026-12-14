@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Simulator compiled to WebAssembly by `npm run wasm`
+src/wasm/

@@ -1,35 +1,124 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { ClusterView } from './ClusterView'
-import { describe, endTime, eventTimes, snapshotAt } from './replay'
+import { describe, endTime, eventTimes, hasRoles, snapshotAt, violations } from './replay'
 import { parseTrace, type Trace } from './trace'
+import init, { findBug, maxSeed, simulate } from './wasm/drest_wasm.js'
 
-const TRACE_URL = './traces/election.jsonl'
 /** Simulated milliseconds shown per real second at 1× speed. */
 const BASE_RATE = 100
-const SPEEDS = [0.25, 0.5, 1, 2, 4]
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 16, 64]
+/**
+ * Settings of every run started from the page. They match the simulator's
+ * defaults (`Config::new`), which `findBug` uses, so a seed it reports
+ * shows its violation when it is run here. Keep them in step.
+ */
+const NODES = 3
+const DURATION_MS = 10_000
+const FIRST_SEED = 42
+/** Seeds tried per step of a search, between two repaints of the page. */
+const SEARCH_BATCH = 20
+/** A search gives up after this many seeds. */
+const SEARCH_LIMIT = 100_000
 
 function App() {
+  const [ready, setReady] = useState(false)
   const [trace, setTrace] = useState<Trace | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [status, setStatus] = useState<string | null>(null)
+  const [seedText, setSeedText] = useState(String(FIRST_SEED))
+  const [searching, setSearching] = useState(false)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(1)
+  const [speed, setSpeed] = useState(4)
+  /** The next step of a running search, so that Stop can cancel it. */
+  const pendingSearch = useRef<number | null>(null)
+
+  const show = useCallback((next: Trace) => {
+    setTrace(next)
+    setTime(0)
+    setPlaying(false)
+    setError(null)
+  }, [])
+
+  const runSeed = useCallback(
+    (seed: number) => {
+      try {
+        show(parseTrace(simulate(seed, NODES, DURATION_MS)))
+        setSeedText(String(seed))
+        setStatus(null)
+      } catch (reason) {
+        setStatus(null)
+        setError(message(reason))
+      }
+    },
+    [show],
+  )
 
   useEffect(() => {
-    fetch(TRACE_URL)
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`Could not load ${TRACE_URL} (${response.status}).`)
-        }
-        return response.text()
+    init()
+      .then(() => {
+        setReady(true)
+        runSeed(FIRST_SEED)
       })
-      .then((text) => setTrace(parseTrace(text)))
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
-  }, [])
+      .catch((reason: unknown) => setError(`Could not load the simulator: ${message(reason)}`))
+  }, [runSeed])
+
+  const seed = parseSeed(seedText)
+
+  const stopSearch = (note: string | null) => {
+    if (pendingSearch.current !== null) {
+      clearTimeout(pendingSearch.current)
+      pendingSearch.current = null
+    }
+    setSearching(false)
+    setStatus(note)
+  }
+
+  const searchFrom = (start: number) => {
+    setSearching(true)
+    setError(null)
+    const step = (from: number) => {
+      pendingSearch.current = null
+      setStatus(`Trying seeds from ${from}…`)
+      let found: number | undefined
+      try {
+        found = findBug(from, SEARCH_BATCH)
+      } catch (reason) {
+        setSearching(false)
+        setError(message(reason))
+        return
+      }
+      if (found !== undefined) {
+        setSearching(false)
+        runSeed(found)
+        setStatus(`Seed ${found} loses a write: the first one from ${start}.`)
+      } else if (from + SEARCH_BATCH - start >= SEARCH_LIMIT || from + SEARCH_BATCH > maxSeed()) {
+        const last = Math.min(from + SEARCH_BATCH - 1, maxSeed())
+        setSearching(false)
+        setStatus(`No lost write in seeds ${start} to ${last}.`)
+      } else {
+        // Let the page repaint between batches.
+        pendingSearch.current = window.setTimeout(() => step(from + SEARCH_BATCH), 0)
+      }
+    }
+    step(start)
+  }
+
+  const openFile = async (file: File) => {
+    try {
+      show(parseTrace(await file.text()))
+      setStatus(`Opened ${file.name}.`)
+    } catch (reason) {
+      setStatus(null)
+      setError(message(reason))
+    }
+  }
 
   const end = trace ? endTime(trace) : 0
   const times = useMemo(() => (trace ? eventTimes(trace) : []), [trace])
+  const found = useMemo(() => (trace ? violations(trace) : []), [trace])
+  const roles = useMemo(() => (trace ? hasRoles(trace) : false), [trace])
 
   useEffect(() => {
     if (!playing) {
@@ -54,16 +143,6 @@ function App() {
     return () => cancelAnimationFrame(frame)
   }, [playing, speed, end])
 
-  if (error) {
-    return <main className="app"><p className="error">{error}</p></main>
-  }
-  if (!trace) {
-    return <main className="app"><p>Loading trace…</p></main>
-  }
-
-  const snapshot = snapshotAt(trace, time)
-  const recent = snapshot.past.slice(-12).reverse()
-
   const stepForward = () => {
     setPlaying(false)
     setTime(times.find((t) => t > time) ?? end)
@@ -78,65 +157,183 @@ function App() {
     }
     setPlaying(!playing)
   }
+  const jumpTo = (t: number) => {
+    setPlaying(false)
+    setTime(t)
+  }
+
+  const snapshot = trace ? snapshotAt(trace, time) : null
+  const recent = snapshot ? snapshot.past.slice(-12).reverse() : []
 
   return (
     <main className="app">
       <header>
         <h1>Drest visualizer</h1>
         <p>
-          Trace with {trace.header.nodes.length} nodes, {trace.events.length} events
-          {trace.header.seed === null ? ', hand-written' : `, seed ${trace.header.seed}`}.
+          The deterministic simulator runs in your browser, compiled to WebAssembly. Nodes run a
+          replication protocol that is <strong>wrong on purpose</strong>: pick a seed, or let the
+          simulator find one that loses a write.
         </p>
       </header>
 
-      <div className="layout">
-        <ClusterView snapshot={snapshot} />
+      <form
+        className="toolbar"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (seed !== null) {
+            runSeed(seed)
+          }
+        }}
+      >
+        <label>
+          Seed{' '}
+          <input
+            type="text"
+            inputMode="numeric"
+            value={seedText}
+            onChange={(event) => setSeedText(event.target.value)}
+            aria-invalid={seed === null}
+            size={12}
+          />
+        </label>
+        <button type="submit" disabled={!ready || searching || seed === null}>
+          Run
+        </button>
+        {searching ? (
+          <button type="button" onClick={() => stopSearch('Search stopped.')}>
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!ready || seed === null}
+            onClick={() => seed !== null && searchFrom(seed)}
+          >
+            Find a bug
+          </button>
+        )}
+        <label className={searching ? 'file disabled' : 'file'}>
+          Open trace…
+          <input
+            type="file"
+            accept=".jsonl,application/x-ndjson,text/plain"
+            disabled={searching}
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) {
+                void openFile(file)
+              }
+              event.target.value = ''
+            }}
+          />
+        </label>
+      </form>
 
-        <aside className="log" aria-label="Recent events">
-          <h2>Events</h2>
-          <ol>
-            {recent.map((event, index) => (
-              <li key={snapshot.past.length - index}>
-                <span className="time">{event.t} ms</span> {describe(event)}
-              </li>
-            ))}
-          </ol>
-        </aside>
-      </div>
+      {status && <p className="status">{status}</p>}
+      {error && <p className="error">{error}</p>}
 
-      <div className="controls">
-        <button type="button" onClick={stepBack} aria-label="Previous event">⏮</button>
-        <button type="button" onClick={togglePlay}>{playing ? 'Pause' : 'Play'}</button>
-        <button type="button" onClick={stepForward} aria-label="Next event">⏭</button>
-        <input
-          type="range"
-          min={0}
-          max={end}
-          step={1}
-          value={time}
-          onChange={(event) => {
-            setPlaying(false)
-            setTime(Number(event.target.value))
-          }}
-          aria-label="Simulated time"
-        />
-        <span className="clock">{Math.round(time)} / {end} ms</span>
-        <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="Speed">
-          {SPEEDS.map((value) => (
-            <option key={value} value={value}>{value}×</option>
-          ))}
-        </select>
-      </div>
+      {trace && snapshot && (
+        <>
+          <p className="summary">
+            {trace.header.nodes.length} nodes, {trace.events.length} events
+            {trace.header.seed === null ? ', hand-written trace' : `, seed ${trace.header.seed}`}.
+          </p>
 
-      <footer>
-        <span className="legend follower">follower</span>
-        <span className="legend candidate">candidate</span>
-        <span className="legend leader">leader</span>
-        <span className="legend down">crashed</span>
-        <span className="legend lost">lost message</span>
-      </footer>
+          {found.length > 0 && (
+            <div className="violation-banner">
+              <span>
+                <strong>First violation, at {found[0].t} ms:</strong> {found[0].description}
+                {found.length > 1 && ` (${found.length - 1} more later, marked on the timeline)`}
+              </span>
+              <button type="button" onClick={() => jumpTo(found[0].t)}>
+                Show
+              </button>
+            </div>
+          )}
+
+          <div className="layout">
+            <ClusterView snapshot={snapshot} roles={roles} />
+
+            <aside className="log" aria-label="Recent events">
+              <h2>Events</h2>
+              <ol>
+                {recent.map((event, index) => (
+                  <li key={snapshot.past.length - index} className={event.kind === 'violation' ? 'violation' : undefined}>
+                    <span className="time">{event.t} ms</span> {describe(event)}
+                  </li>
+                ))}
+              </ol>
+            </aside>
+          </div>
+
+          <div className="controls">
+            <button type="button" onClick={stepBack} aria-label="Previous event">⏮</button>
+            <button type="button" onClick={togglePlay}>{playing ? 'Pause' : 'Play'}</button>
+            <button type="button" onClick={stepForward} aria-label="Next event">⏭</button>
+            <div className="timeline">
+              <input
+                type="range"
+                min={0}
+                max={end}
+                step={1}
+                value={time}
+                onChange={(event) => jumpTo(Number(event.target.value))}
+                aria-label="Simulated time"
+              />
+              {found.map((violation, index) => (
+                <span
+                  key={index}
+                  className="marker"
+                  style={{
+                    // The thumb's centre travels the track minus one thumb width.
+                    left: `calc(var(--thumb) / 2 + (100% - var(--thumb)) * ${end === 0 ? 0 : violation.t / end})`,
+                  }}
+                  title={`Violation at ${violation.t} ms`}
+                />
+              ))}
+            </div>
+            <span className="clock">{Math.round(time)} / {end} ms</span>
+            <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="Speed">
+              {SPEEDS.map((value) => (
+                <option key={value} value={value}>{value}×</option>
+              ))}
+            </select>
+          </div>
+
+          <footer>
+            {roles ? (
+              <>
+                <span className="legend follower">follower</span>
+                <span className="legend candidate">candidate</span>
+                <span className="legend leader">leader</span>
+              </>
+            ) : (
+              <span className="legend up">up</span>
+            )}
+            <span className="legend down">crashed</span>
+            <span className="legend lost">lost message</span>
+            <span className="legend cut">network split</span>
+            <span className="legend violation">violation</span>
+          </footer>
+        </>
+      )}
+
+      {!trace && !error && <p>Loading the simulator…</p>}
     </main>
   )
+}
+
+/** The seed typed in the field, or null if it is not a valid seed. */
+function parseSeed(text: string): number | null {
+  if (!/^\d+$/.test(text.trim())) {
+    return null
+  }
+  const value = Number(text.trim())
+  return Number.isSafeInteger(value) ? value : null
+}
+
+function message(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason)
 }
 
 export default App

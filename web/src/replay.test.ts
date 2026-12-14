@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { NOMINAL_TRIP_MS, describe as describeEvent, endTime, eventTimes, snapshotAt } from './replay'
+import {
+  NOMINAL_TRIP_MS,
+  describe as describeEvent,
+  endTime,
+  eventTimes,
+  hasRoles,
+  separated,
+  snapshotAt,
+  violations,
+} from './replay'
 import { parseTrace, TraceError } from './trace'
 import electionTrace from '../public/traces/election.jsonl?raw'
 import simulatorTrace from '../../crates/drest-sim/tests/reference/seed-42.jsonl?raw'
@@ -104,6 +113,32 @@ describe('snapshotAt', () => {
       'violation: lost write: get x',
       'node 1 lost power',
     ])
+  })
+
+  it('knows which nodes the network separates, until it heals', () => {
+    const parsed = trace(
+      { t: 1, kind: 'network_partitioned', groups: [[1], [2]] },
+      { t: 5, kind: 'network_healed' },
+    )
+    expect(snapshotAt(parsed, 0).partition).toBeNull()
+    const split = snapshotAt(parsed, 1).partition
+    expect(separated(split, 1, 2)).toBe(true)
+    expect(separated(split, 1, 1)).toBe(false)
+    expect(snapshotAt(parsed, 5).partition).toBeNull()
+    expect(separated(null, 1, 2)).toBe(false)
+  })
+
+  it('lists violations and tells traces with Raft roles apart', () => {
+    const parsed = trace(
+      { t: 3, kind: 'violation', description: 'lost write: a' },
+      { t: 9, kind: 'violation', description: 'lost write: b' },
+    )
+    expect(violations(parsed)).toEqual([
+      { t: 3, description: 'lost write: a' },
+      { t: 9, description: 'lost write: b' },
+    ])
+    expect(hasRoles(parsed)).toBe(false)
+    expect(hasRoles(trace({ t: 0, kind: 'role_changed', node: 1, role: 'leader', term: 1 }))).toBe(true)
   })
 
   it('lists only the events up to the given time', () => {

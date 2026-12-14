@@ -1,5 +1,5 @@
 import type { NodeId } from './trace'
-import type { Snapshot } from './replay'
+import { separated, type Snapshot } from './replay'
 
 const SIZE = 480
 const CENTER = SIZE / 2
@@ -15,7 +15,7 @@ function positions(ids: NodeId[]): Map<NodeId, { x: number; y: number }> {
   )
 }
 
-export function ClusterView({ snapshot }: { snapshot: Snapshot }) {
+export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: boolean }) {
   const places = positions(snapshot.nodes.map((node) => node.id))
 
   return (
@@ -26,7 +26,17 @@ export function ClusterView({ snapshot }: { snapshot: Snapshot }) {
           .map((b) => {
             const pa = places.get(a.id)!
             const pb = places.get(b.id)!
-            return <line key={`${a.id}-${b.id}`} className="link" x1={pa.x} y1={pa.y} x2={pb.x} y2={pb.y} />
+            const cut = separated(snapshot.partition, a.id, b.id)
+            return (
+              <line
+                key={`${a.id}-${b.id}`}
+                className={cut ? 'link cut' : 'link'}
+                x1={pa.x}
+                y1={pa.y}
+                x2={pb.x}
+                y2={pb.y}
+              />
+            )
           }),
       )}
 
@@ -47,7 +57,7 @@ export function ClusterView({ snapshot }: { snapshot: Snapshot }) {
 
       {snapshot.nodes.map((node) => {
         const { x, y } = places.get(node.id)!
-        const state = node.up ? node.role : 'down'
+        const state = !node.up ? 'down' : roles ? node.role : 'up'
         return (
           <g key={node.id} className={`node ${state}`}>
             <circle cx={x} cy={y} r={NODE_RADIUS} />
@@ -55,7 +65,7 @@ export function ClusterView({ snapshot }: { snapshot: Snapshot }) {
               {node.id}
             </text>
             <text x={x} y={y + NODE_RADIUS + 20} className="node-label">
-              {node.up ? `${node.role} · term ${node.term}` : 'crashed'}
+              {!node.up ? 'crashed' : roles ? `${node.role} · term ${node.term}` : 'up'}
             </text>
           </g>
         )
