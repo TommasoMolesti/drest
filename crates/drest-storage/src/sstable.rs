@@ -256,6 +256,30 @@ impl Table {
     }
 }
 
+impl Table {
+    /// Reads every entry, in key order, checking each block's checksum.
+    pub(crate) fn entries<D: Disk + ?Sized>(
+        &self,
+        disk: &mut D,
+    ) -> Result<Vec<(Vec<u8>, Entry)>, StorageError> {
+        let mut entries = Vec::new();
+        for block in &self.index {
+            let len = (block.len as usize).checked_add(4).ok_or_else(|| {
+                StorageError::corruption(format!("SSTable {} has a block too large", self.name))
+            })?;
+            let bytes = disk.read_at(&self.name, block.offset, len)?;
+            let (body, crc) = bytes.split_at(block.len as usize);
+            check_crc(
+                body,
+                u32::from_le_bytes(crc.try_into().expect("four bytes")),
+                &format!("SSTable {} block", self.name),
+            )?;
+            entries.extend(decode_block(body)?);
+        }
+        Ok(entries)
+    }
+}
+
 fn decode_block(body: &[u8]) -> Result<Vec<(Vec<u8>, Entry)>, StorageError> {
     let mut reader = Reader::new(body, "SSTable block");
     let mut entries = Vec::new();
@@ -309,6 +333,14 @@ mod tests {
         for (key, entry) in &entries {
             assert_eq!(table.get(&mut disk, key).unwrap(), Some(entry.clone()));
         }
+    }
+
+    #[test]
+    fn entries_returns_everything_in_order() {
+        let entries = many();
+        let (mut disk, table) = write(&entries);
+        let read: BTreeMap<_, _> = table.entries(&mut disk).unwrap().into_iter().collect();
+        assert_eq!(read, entries);
     }
 
     #[test]
