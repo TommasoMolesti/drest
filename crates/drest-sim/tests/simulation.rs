@@ -235,3 +235,56 @@ impl Node for Twice {
 fn a_node_that_answers_twice_is_a_bug() {
     run(&Config::new(0), |_, _| Twice);
 }
+
+#[derive(Debug, Clone)]
+struct AnswerFor(RequestId);
+
+impl Message for AnswerFor {
+    fn name(&self) -> &'static str {
+        "AnswerFor"
+    }
+}
+
+/// A broken node that passes each request to the next node, which answers
+/// it although the client never sent it there.
+struct Relay;
+
+impl Node for Relay {
+    type Message = AnswerFor;
+
+    fn on_start<C: Context<AnswerFor>>(&mut self, _ctx: &mut C) {}
+
+    fn on_message<C: Context<AnswerFor>>(
+        &mut self,
+        ctx: &mut C,
+        _from: NodeId,
+        message: AnswerFor,
+    ) {
+        ctx.respond(message.0, Ok(Response::Ok));
+    }
+
+    fn on_timer<C: Context<AnswerFor>>(&mut self, _ctx: &mut C, _timer: TimerId) {}
+
+    fn on_request<C: Context<AnswerFor>>(
+        &mut self,
+        ctx: &mut C,
+        request: RequestId,
+        _command: Command,
+    ) {
+        let next = ctx.id() % ctx.nodes().len() as u64 + 1;
+        ctx.send(next, AnswerFor(request));
+    }
+}
+
+#[test]
+#[should_panic(expected = "which was sent to node 1")]
+fn a_node_that_answers_a_request_sent_elsewhere_is_a_bug() {
+    run(&Config::new(0).without_faults(), |_, _| Relay);
+}
+
+#[test]
+fn absurd_delays_are_refused_without_overflowing() {
+    let mut config = Config::new(0);
+    config.max_delay = u64::MAX;
+    assert!(config.validate().is_err());
+}

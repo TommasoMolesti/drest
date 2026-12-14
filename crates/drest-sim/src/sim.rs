@@ -88,7 +88,7 @@ impl Config {
         // A request the client gave up on must reach its node before the
         // retry is sent, or it could take effect after the operation was
         // answered, and the checker would rightly call that a lost write.
-        if self.client_timeout <= 2 * self.max_delay {
+        if self.client_timeout <= self.max_delay.saturating_mul(2) {
             return Err("the client timeout must be longer than two message delays".into());
         }
         Ok(())
