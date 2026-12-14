@@ -48,7 +48,10 @@ impl From<io::Error> for StorageError {
 /// leaves the same contents and returns the same results.
 pub trait Storage {
     /// Returns the value stored under `key`, if any.
-    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError>;
+    ///
+    /// Takes `&mut self` because reading may change internal state in an
+    /// on-disk engine, such as a block cache or a simulated disk.
+    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError>;
 
     /// Stores `value` under `key`, replacing any previous value.
     fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<(), StorageError>;
@@ -90,7 +93,7 @@ impl MemStorage {
 }
 
 impl Storage for MemStorage {
-    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         Ok(self.entries.get(key).cloned())
     }
 
@@ -110,7 +113,7 @@ mod tests {
 
     #[test]
     fn starts_empty() {
-        let storage = MemStorage::new();
+        let mut storage = MemStorage::new();
         assert!(storage.is_empty());
         assert_eq!(storage.get(b"x").unwrap(), None);
     }
