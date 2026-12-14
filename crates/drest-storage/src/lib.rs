@@ -10,6 +10,7 @@ mod bloom;
 mod bytes;
 mod disk;
 mod lsm;
+mod manifest;
 mod sstable;
 mod wal;
 
@@ -18,7 +19,7 @@ use std::fmt;
 use std::io;
 
 pub use disk::{Disk, FsDisk, MemDisk};
-pub use lsm::LsmStorage;
+pub use lsm::{LsmStorage, Options};
 
 /// An error reported by a storage engine.
 ///
