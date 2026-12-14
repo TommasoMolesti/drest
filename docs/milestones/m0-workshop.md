@@ -1,6 +1,6 @@
 # Milestone 0: Workshop
 
-**Status:** planned, not started.
+**Status:** done on 2026-12-14.
 
 ## Goal
 
@@ -30,7 +30,7 @@ At the end of this milestone, Drest still stores nothing. What exists is a works
 - [x] Pull request template with: summary in plain language, how it was tested, link to the issue, risks.
 - [x] Flow written down in `docs/workflow.md`: issue → agent branch → PR → CI → reviewer agent → fixes until the review passes → human merge ([ADR 8](../adr/0008-agents-review-before-the-human-merges.md)).
 - [x] Reviewer agent instructions: what to check (issue, ADRs, `AGENTS.md`, determinism rules, tests) and how to report findings.
-- [ ] A trivial first issue closed end to end through the flow, as a test of the flow itself.
+- [x] A first issue closed end to end through the flow, as a test of the flow itself: #4, implemented in #5 with two review rounds.
 
 ### 3. Repository skeleton
 
@@ -53,7 +53,7 @@ Modern, but only what a serious project actually needs.
 - [x] `CONTRIBUTING.md`: short; explains that code is written by agents under the rules in `AGENTS.md`, and how to open an issue or a PR.
 - [x] Issue and PR templates in `.github/` (see section 2).
 - [x] README badges for CI and license.
-- [ ] Nothing else until there is a reason (no code of conduct, security policy or changelog before there are users).
+- Nothing else until there is a reason (no code of conduct, security policy or changelog before there are users).
 
 ### 4. CI
 
@@ -61,7 +61,7 @@ Modern, but only what a serious project actually needs.
 - [x] `main` protected by the "Protect main" ruleset: no force pushes, no deletion (direct commits stay allowed, [ADR 9](../adr/0009-commit-small-changes-directly-and-group-pull-requests.md)).
 - [x] "Require CI" ruleset: pull requests merge only when the Rust and Visualizer jobs pass. Repository admins bypass it, so direct commits ([ADR 9](../adr/0009-commit-small-changes-directly-and-group-pull-requests.md)) still work.
 - [x] Only merge commits are allowed on GitHub (no squash, no rebase), so signed commits reach `main` unchanged.
-- [ ] Later milestones add simulation runs over many seeds; the CI layout leaves room for it.
+- Later milestones add simulation runs over many seeds; the CI layout leaves room for it.
 
 ### 5. Trace format, version 0
 
@@ -81,10 +81,10 @@ The trace is the contract between the simulator and the visualizer. It must be d
 
 ## Done when
 
-- [ ] CI is green on `main` and blocks a deliberately broken PR.
-- [ ] An agent has taken one issue from the template to a merged PR following `docs/workflow.md`.
-- [ ] The visualizer replays the sample trace in a browser.
-- [ ] The open questions below have an answer or a date.
+- [x] CI is green on `main` and blocks a deliberately broken PR (#6: formatting error, Rust job failed, merge blocked).
+- [x] An agent has taken one issue from the template to a merged PR following `docs/workflow.md` (#4 → #5).
+- [x] The visualizer replays the sample trace in a browser.
+- [x] The open questions below have an answer or a date.
 
 ## Decided
 

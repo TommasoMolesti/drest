@@ -5,7 +5,7 @@
 
 **Drest** (*Deterministic REplicated STore*) is a distributed key-value store built entirely by LLM agents and tested by deterministic simulation.
 
-> Status: milestone 0. The workspace and the trace visualizer exist; there is no storage or consensus code yet.
+> Status: milestone 0 (workshop) is done: the workspace, CI and a visualizer that replays traces exist. There is no storage or consensus code yet; milestone 1 is next.
 
 ## What it is
 
