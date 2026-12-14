@@ -2,6 +2,10 @@
 
 import type { NodeId, Role, Trace, TraceEvent } from './trace'
 
+/** Trip time assumed for messages that never arrive or get lost in the trace. */
+export const NOMINAL_TRIP_MS = 12
+const MAX_UNFINISHED_PROGRESS = 0.9
+
 export interface NodeState {
   id: NodeId
   up: boolean
@@ -63,16 +67,21 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
 
   const messages: InFlightMessage[] = []
   for (const life of lives.values()) {
-    if (life.sentAt > time || life.endedAt === null || life.endedAt <= time) {
+    if (life.sentAt > time || (life.endedAt !== null && life.endedAt <= time)) {
       continue
     }
-    const duration = Math.max(life.endedAt - life.sentAt, 1)
+    // A message with no outcome was still in flight when the trace ended:
+    // it moves at a nominal speed and stops just short of its recipient.
+    const progress =
+      life.endedAt === null
+        ? Math.min((time - life.sentAt) / NOMINAL_TRIP_MS, MAX_UNFINISHED_PROGRESS)
+        : (time - life.sentAt) / Math.max(life.endedAt - life.sentAt, 1)
     messages.push({
       id: life.id,
       from: life.from,
       to: life.to,
       type: life.type,
-      progress: (time - life.sentAt) / duration,
+      progress,
       doomed: life.dropped,
     })
   }
@@ -87,8 +96,12 @@ function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
   }
   switch (event.kind) {
     case 'node_started':
-    case 'node_restarted':
       node.up = true
+      break
+    case 'node_restarted':
+      // Only the term survives a crash; every node restarts as a follower.
+      node.up = true
+      node.role = 'follower'
       break
     case 'node_crashed':
       node.up = false
