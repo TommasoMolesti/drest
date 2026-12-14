@@ -15,7 +15,7 @@ deterministic simulator. The same seed always gives the same run.
   --seeds <a>..<b>     run seeds a to b - 1 and print those with a violation
   --nodes <n>          number of nodes (default 3)
   --duration <ms>      simulated milliseconds per run (default 10000)
-  --no-faults          lose no messages
+  --no-faults          no crashes, partitions or lost messages
 
 Exit status: 0 if no run found a violation, 1 if one did, 2 on bad usage.";
 

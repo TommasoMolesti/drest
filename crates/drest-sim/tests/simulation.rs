@@ -24,7 +24,9 @@ fn without_faults_the_naive_protocol_loses_nothing() {
 fn the_network_loses_about_one_message_in_a_hundred() {
     let (mut sent, mut dropped) = (0, 0);
     for seed in 0..20 {
-        let stats = run_naive(&Config::new(seed)).stats;
+        let mut config = Config::new(seed);
+        config.faults = false; // Crashes and partitions lose messages too.
+        let stats = run_naive(&config).stats;
         sent += stats.messages_sent;
         dropped += stats.messages_dropped;
     }

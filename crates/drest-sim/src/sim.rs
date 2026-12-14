@@ -1,6 +1,6 @@
 //! The scheduler: runs a cluster, its network and its clients from a seed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{Command, Context, Error, Message, Node, NodeId, RequestId, Response, TimerId};
 
@@ -36,6 +36,24 @@ pub struct Config {
     pub min_think: u64,
     /// Longest pause of a client between two operations.
     pub max_think: u64,
+    /// Whether nodes crash and the network splits. Lost messages are
+    /// governed by `drop_per_million` alone.
+    pub faults: bool,
+    /// Shortest time between two faults, in milliseconds.
+    pub min_fault_interval: u64,
+    /// Longest time between two faults, in milliseconds.
+    pub max_fault_interval: u64,
+    /// Chance that a crash is a power loss, which also loses what the disk
+    /// had not synced, rather than the death of the process, in millionths.
+    pub power_loss_per_million: u64,
+    /// Shortest time a crashed node stays down.
+    pub min_downtime: u64,
+    /// Longest time a crashed node stays down.
+    pub max_downtime: u64,
+    /// Shortest time a partition lasts.
+    pub min_partition: u64,
+    /// Longest time a partition lasts.
+    pub max_partition: u64,
     /// Whether to record a trace.
     pub trace: bool,
 }
@@ -45,6 +63,10 @@ impl Config {
     /// seconds, messages taking 1 to 10 ms, 1% of them lost, clients
     /// waiting 100 ms for an answer and pausing 5 to 30 ms between
     /// operations, no trace.
+    ///
+    /// Faults: every 100 to 1,000 ms, either a node crashes (two times in
+    /// three; half of the crashes are power losses) and restarts 100 to
+    /// 1,000 ms later, or the network splits in two for 100 to 1,000 ms.
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
@@ -58,12 +80,21 @@ impl Config {
             client_timeout: 100,
             min_think: 5,
             max_think: 30,
+            faults: true,
+            min_fault_interval: 100,
+            max_fault_interval: 1_000,
+            power_loss_per_million: 500_000,
+            min_downtime: 100,
+            max_downtime: 1_000,
+            min_partition: 100,
+            max_partition: 1_000,
             trace: false,
         }
     }
 
-    /// Turns every fault off: no message is lost.
+    /// Turns every fault off: no crash, no partition, no lost message.
     pub fn without_faults(mut self) -> Self {
+        self.faults = false;
         self.drop_per_million = 0;
         self
     }
@@ -79,10 +110,18 @@ impl Config {
         if self.keys == 0 {
             return Err("there must be at least one key".into());
         }
-        if self.min_delay > self.max_delay || self.min_think > self.max_think {
+        if self.min_delay > self.max_delay
+            || self.min_think > self.max_think
+            || self.min_fault_interval > self.max_fault_interval
+            || self.min_downtime > self.max_downtime
+            || self.min_partition > self.max_partition
+        {
             return Err("a minimum is larger than its maximum".into());
         }
-        if self.drop_per_million > 1_000_000 {
+        if self.min_fault_interval == 0 {
+            return Err("faults need at least 1 ms between them".into());
+        }
+        if self.drop_per_million > 1_000_000 || self.power_loss_per_million > 1_000_000 {
             return Err("a probability is above one million per million".into());
         }
         // A request the client gave up on must reach its node before the
@@ -106,6 +145,16 @@ pub struct Stats {
     pub requests: u64,
     /// Operations that received an answer.
     pub operations_completed: u64,
+    /// Nodes whose process died, keeping their whole disk.
+    pub process_crashes: u64,
+    /// Nodes that lost power, and with it what their disk had not synced.
+    pub power_losses: u64,
+    /// Crashed nodes that started again.
+    pub restarts: u64,
+    /// Times the network split in two.
+    pub partitions: u64,
+    /// Times a split network healed.
+    pub heals: u64,
 }
 
 /// The outcome of a run.
@@ -147,7 +196,10 @@ where
 enum Step<M> {
     Start {
         node: NodeId,
+        restart: bool,
     },
+    Fault,
+    Heal,
     Deliver {
         id: u64,
         from: NodeId,
@@ -265,6 +317,9 @@ struct Simulation<N: Node, F> {
     history: History,
     stats: Stats,
     trace: Option<TraceWriter>,
+    /// While the network is split, one side of it; the other side is every
+    /// other node.
+    partition: Option<BTreeSet<NodeId>>,
 }
 
 impl<N, F> Simulation<N, F>
@@ -300,6 +355,7 @@ where
             history: History::new(),
             stats: Stats::default(),
             trace,
+            partition: None,
             factory,
             config,
         }
@@ -307,7 +363,17 @@ where
 
     fn run(mut self) -> Report {
         for node in self.node_ids.clone() {
-            self.schedule(0, Step::Start { node });
+            self.schedule(
+                0,
+                Step::Start {
+                    node,
+                    restart: false,
+                },
+            );
+        }
+        if self.config.faults {
+            let first = self.fault_interval();
+            self.schedule(first, Step::Fault);
         }
         for client in 0..self.clients.len() {
             let pause = self.think();
@@ -336,14 +402,33 @@ where
 
     fn handle(&mut self, step: Step<N::Message>) {
         match step {
-            Step::Start { node } => {
+            Step::Start { node, restart } => {
                 let disk = self.slot(node).disk.clone();
                 let created = (self.factory)(node, disk);
                 let slot = self.slot_mut(node);
                 slot.node = Some(created);
                 slot.incarnation += 1;
-                self.record(Event::NodeStarted { node });
+                if restart {
+                    self.stats.restarts += 1;
+                    self.record(Event::NodeRestarted { node });
+                } else {
+                    self.record(Event::NodeStarted { node });
+                }
                 self.with_node(node, |n, ctx| n.on_start(ctx));
+            }
+            Step::Fault => {
+                if self.rng.below(3) < 2 {
+                    self.crash_a_node();
+                } else if self.partition.is_none() && self.node_ids.len() > 1 {
+                    self.split_the_network();
+                }
+                let next = self.fault_interval();
+                self.schedule(self.now + next, Step::Fault);
+            }
+            Step::Heal => {
+                self.partition = None;
+                self.stats.heals += 1;
+                self.record(Event::NetworkHealed);
             }
             Step::Deliver {
                 id,
@@ -352,7 +437,7 @@ where
                 message,
                 lost,
             } => {
-                if lost || self.slot(to).node.is_none() {
+                if lost || self.slot(to).node.is_none() || !self.reachable(from, to) {
                     self.stats.messages_dropped += 1;
                     self.record(Event::MessageDropped { node: to, id });
                 } else {
@@ -558,6 +643,90 @@ where
                 );
             }
         }
+    }
+
+    /// Crashes a random node that is up, as a process death or a power
+    /// loss, and schedules its restart.
+    fn crash_a_node(&mut self) {
+        let up: Vec<NodeId> = self
+            .node_ids
+            .iter()
+            .copied()
+            .filter(|&id| self.slot(id).node.is_some())
+            .collect();
+        if up.is_empty() {
+            return;
+        }
+        let node = up[self.rng.below(up.len() as u64) as usize];
+        let power_loss = self.rng.chance(self.config.power_loss_per_million);
+        let index = self.index(node);
+        let Simulation { slots, rng, .. } = self;
+        let slot = &mut slots[index];
+        slot.node = None;
+        if power_loss {
+            // A disk may write part of a pending write before power goes.
+            slot.disk
+                .with(|disk| disk.crash(|unsynced| rng.below(unsynced as u64 + 1) as usize));
+            self.stats.power_losses += 1;
+        } else {
+            slot.disk.with(|disk| disk.restart_process());
+            self.stats.process_crashes += 1;
+        }
+        self.record(Event::NodeCrashed { node, power_loss });
+        let downtime = self
+            .rng
+            .between(self.config.min_downtime, self.config.max_downtime);
+        self.schedule(
+            self.now + downtime,
+            Step::Start {
+                node,
+                restart: true,
+            },
+        );
+    }
+
+    /// Splits the nodes into two random, non-empty groups, and schedules
+    /// the heal.
+    fn split_the_network(&mut self) {
+        let side = loop {
+            let side: BTreeSet<NodeId> = self
+                .node_ids
+                .clone()
+                .into_iter()
+                .filter(|_| self.rng.below(2) == 0)
+                .collect();
+            if !side.is_empty() && side.len() < self.node_ids.len() {
+                break side;
+            }
+        };
+        let other: Vec<NodeId> = self
+            .node_ids
+            .iter()
+            .copied()
+            .filter(|id| !side.contains(id))
+            .collect();
+        let groups = vec![side.iter().copied().collect(), other];
+        self.partition = Some(side);
+        self.stats.partitions += 1;
+        self.record(Event::NetworkPartitioned { groups });
+        let length = self
+            .rng
+            .between(self.config.min_partition, self.config.max_partition);
+        self.schedule(self.now + length, Step::Heal);
+    }
+
+    /// Whether a message from `from` can reach `to` now.
+    fn reachable(&self, from: NodeId, to: NodeId) -> bool {
+        self.partition
+            .as_ref()
+            .is_none_or(|side| side.contains(&from) == side.contains(&to))
+    }
+
+    fn fault_interval(&mut self) -> u64 {
+        self.rng.between(
+            self.config.min_fault_interval,
+            self.config.max_fault_interval,
+        )
     }
 
     fn next_command(&mut self) -> Command {
