@@ -41,6 +41,13 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v6
+      # The visualizer runs the simulator compiled to WebAssembly.
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
       - uses: actions/setup-node@v6
         with:
           node-version: lts/*

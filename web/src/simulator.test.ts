@@ -1,0 +1,47 @@
+/// <reference types="node" />
+
+// Oracle 1 of milestone 3, WebAssembly part: the simulator compiled to
+// WebAssembly reproduces the reference trace of the native build, byte for
+// byte. Owned by the maintainer (ADR 2); do not weaken it.
+
+import { readFileSync } from 'node:fs'
+import { beforeAll, describe, expect, it } from 'vitest'
+import referenceTrace from '../../crates/drest-sim/tests/reference/seed-42.jsonl?raw'
+import { findBug, initSync, maxSeed, simulate } from './wasm/drest_wasm.js'
+import { parseTrace } from './trace'
+
+beforeAll(() => {
+  initSync({ module: readFileSync(new URL('./wasm/drest_wasm_bg.wasm', import.meta.url)) })
+})
+
+describe('simulator in WebAssembly', () => {
+  it('reproduces the reference trace for seed 42 exactly', () => {
+    // The reference run: default settings, one simulated second.
+    expect(simulate(42, 3, 1000)).toBe(referenceTrace)
+  })
+
+  it('gives the same trace twice', () => {
+    expect(simulate(7, 3, 2000)).toBe(simulate(7, 3, 2000))
+  })
+
+  it('finds the first seed with a lost write, and its trace shows the violation', () => {
+    const hasViolation = (seed: number) =>
+      parseTrace(simulate(seed, 3, 10_000)).events.some((event) => event.kind === 'violation')
+    for (const start of [0, 1, 2, 500]) {
+      const seed = findBug(start, 100)
+      expect(seed).toBeTypeOf('number')
+      expect(hasViolation(seed!)).toBe(true)
+      for (let earlier = start; earlier < seed!; earlier++) {
+        expect(hasViolation(earlier), `seed ${earlier} was skipped`).toBe(false)
+      }
+    }
+    expect(findBug(0, 0)).toBeUndefined()
+  })
+
+  it('refuses seeds that are not whole numbers in range', () => {
+    expect(maxSeed()).toBe(2 ** 53 - 1)
+    for (const bad of [-1, 0.5, Number.NaN, 2 ** 53]) {
+      expect(() => simulate(bad, 3, 1000)).toThrow(/whole number/)
+    }
+  })
+})

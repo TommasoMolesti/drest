@@ -27,6 +27,8 @@ export interface InFlightMessage {
 export interface Snapshot {
   nodes: NodeState[]
   messages: InFlightMessage[]
+  /** The two sides of the network while it is split, otherwise null. */
+  partition: NodeId[][] | null
   /** Events that happened up to and including the current time. */
   past: TraceEvent[]
 }
@@ -56,11 +58,17 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
   )
   const lives = new Map<number, MessageLife>()
   const past: TraceEvent[] = []
+  let partition: NodeId[][] | null = null
 
   for (const event of trace.events) {
     if (event.t <= time) {
       past.push(event)
       applyToNode(nodes, event)
+      if (event.kind === 'network_partitioned') {
+        partition = event.groups
+      } else if (event.kind === 'network_healed') {
+        partition = null
+      }
     }
     trackMessage(lives, event)
   }
@@ -86,7 +94,28 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
     })
   }
 
-  return { nodes: [...nodes.values()], messages, past }
+  return { nodes: [...nodes.values()], messages, partition, past }
+}
+
+/** Whether `a` and `b` are on different sides of the split network. */
+export function separated(partition: NodeId[][] | null, a: NodeId, b: NodeId): boolean {
+  if (partition === null) {
+    return false
+  }
+  const side = (id: NodeId) => partition.findIndex((group) => group.includes(id))
+  return side(a) !== side(b)
+}
+
+/** Whether the trace comes from a protocol with Raft roles. */
+export function hasRoles(trace: Trace): boolean {
+  return trace.events.some((event) => event.kind === 'role_changed')
+}
+
+/** The violations the checker reported, in order. */
+export function violations(trace: Trace): { t: number; description: string }[] {
+  return trace.events.flatMap((event) =>
+    event.kind === 'violation' ? [{ t: event.t, description: event.description }] : [],
+  )
 }
 
 function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {

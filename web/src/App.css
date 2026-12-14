@@ -149,3 +149,96 @@ footer {
 .legend.lost::before { background: var(--lost); }
 
 .error { color: var(--lost); }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.toolbar input[type='text'] {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar input[aria-invalid='true'] { border-color: var(--lost); }
+
+.toolbar button,
+.toolbar .file {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.toolbar button:disabled { opacity: 0.5; cursor: default; }
+.toolbar .file { margin-left: auto; }
+.toolbar .file input { display: none; }
+
+.status,
+.summary {
+  margin: 4px 0 12px;
+  color: var(--muted);
+}
+
+.violation-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--lost);
+  border-radius: 8px;
+  color: var(--text);
+}
+
+.violation-banner button {
+  padding: 4px 10px;
+  border: 1px solid var(--lost);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--lost);
+  cursor: pointer;
+}
+
+.log li.violation { color: var(--lost); font-weight: 600; }
+
+.link.cut {
+  stroke: var(--lost);
+  stroke-dasharray: 4 6;
+}
+
+.node.up circle { fill: var(--follower); stroke: var(--follower); }
+
+.timeline {
+  position: relative;
+  flex: 1;
+  display: flex;
+}
+
+.timeline input[type='range'] { flex: 1; }
+
+.marker {
+  position: absolute;
+  top: -6px;
+  width: 3px;
+  height: 8px;
+  margin-left: -1px;
+  background: var(--lost);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.legend.up::before { background: var(--follower); }
+.legend.cut::before { border-radius: 0; height: 2px; background: var(--lost); }
+.legend.violation::before { border-radius: 0; width: 3px; background: var(--lost); }

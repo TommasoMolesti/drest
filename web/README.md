@@ -1,12 +1,19 @@
 # Drest visualizer
 
-Web visualizer for Drest simulation traces ([ADR 5](../docs/adr/0005-ship-the-visualizer-from-day-one.md), [ADR 10](../docs/adr/0010-build-the-visualizer-with-react-vite-and-typescript.md)). It replays a trace written in the [trace format](../docs/trace-format.md): nodes coloured by role, messages moving between them, and a timeline to play, pause and step through the run.
+Web visualizer for Drest ([ADR 5](../docs/adr/0005-ship-the-visualizer-from-day-one.md), [ADR 10](../docs/adr/0010-build-the-visualizer-with-react-vite-and-typescript.md)). It runs the deterministic simulator in the browser, compiled to WebAssembly from `crates/drest-wasm`, and replays the result: nodes, messages moving between them, crashes, network splits and the checker's violations on a timeline to play, pause and step through.
+
+- **Run** simulates the seed in the field.
+- **Find a bug** tries seeds from the one in the field until the checker reports a lost write.
+- **Open trace…** replays a trace file written in the [trace format](../docs/trace-format.md), such as one saved by `drest-sim --trace`.
+
+It needs Node.js, Rust and [`wasm-pack`](https://github.com/wasm-bindgen/wasm-pack) (`cargo install wasm-pack`):
 
 ```bash
 npm ci
-npm run dev     # development server
+npm run dev     # builds the WebAssembly module, then starts a development server
 npm run lint
+npm test        # builds the WebAssembly module, then runs the tests
 npm run build   # static site in dist/
 ```
 
-The sample trace is in `public/traces/election.jsonl`.
+A hand-written example of a Raft election is in `public/traces/election.jsonl`.
