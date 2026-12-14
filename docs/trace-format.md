@@ -8,6 +8,7 @@ A trace records one simulation run, event by event. The simulator writes it; the
 
 - JSON Lines: UTF-8, one JSON object per line, lines separated by `\n`, extension `.jsonl`.
 - The first line is the **header**. Every following line is an **event**.
+- A message with no `message_delivered` or `message_dropped` was still in flight when the trace ended.
 - Events appear in the order they happened. Events with the same time keep the order in which the simulator processed them.
 
 ## Header
@@ -41,13 +42,13 @@ Additional fields depend on the kind.
 | --- | --- | --- |
 | `node_started` | none | The node starts for the first time. |
 | `node_crashed` | none | The node stops; in-flight messages to it are lost. |
-| `node_restarted` | none | The node starts again after a crash, with what it had persisted. |
+| `node_restarted` | none | The node starts again after a crash, with what it had persisted (its term) and as a follower. |
 
 ### Messages
 
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
-| `message_sent` | `id` (integer, unique in the trace), `to` (node id), `type` (string, for example `"RequestVote"`) | `node` sends a message to `to`. |
+| `message_sent` | `id` (integer, unique among messages), `to` (node id), `type` (string, for example `"RequestVote"`) | `node` sends a message to `to`. |
 | `message_delivered` | `id` | The message arrives at `node`, its recipient. |
 | `message_dropped` | `id` | The network loses the message; `node` is its recipient. |
 
@@ -61,7 +62,7 @@ Additional fields depend on the kind.
 
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
-| `client_request` | `id` (integer, unique in the trace), `op` (`"put"`, `"get"` or `"delete"`), `key` (string), `value` (string, only for `put`) | A client sends a request to `node`. |
+| `client_request` | `id` (integer, unique among client requests; counted separately from message ids), `op` (`"put"`, `"get"` or `"delete"`), `key` (string), `value` (string, only for `put`) | A client sends a request to `node`. |
 | `client_response` | `id` (the request id), `ok` (boolean), `value` (string or `null`, only for `get`) | `node` answers the request. |
 
 ## Example
