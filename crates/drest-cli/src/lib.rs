@@ -1,12 +1,12 @@
 //! Interactive command-line client for Drest.
 //!
-//! In milestone 1 the client runs a single in-memory node inside its own
-//! process, so data lives as long as the session.
+//! The client runs a single node inside its own process: in memory, so data
+//! lives as long as the session, or on disk with `--data-dir`.
 
 use std::io::{self, BufRead, Write};
 
 use drest_core::{Command, Error, Response, StateMachine};
-use drest_storage::MemStorage;
+use drest_storage::Storage;
 
 const PROMPT: &str = "drest> ";
 
@@ -146,10 +146,14 @@ fn format_bytes(bytes: &[u8]) -> String {
     }
 }
 
-/// Runs a session: reads lines from `input` until `exit` or end of input.
-/// The prompt is written only when `interactive` is true.
-pub fn run(mut input: impl BufRead, mut output: impl Write, interactive: bool) -> io::Result<()> {
-    let mut machine = StateMachine::new(MemStorage::new());
+/// Runs a session against `machine`: reads lines from `input` until `exit`
+/// or end of input. The prompt is written only when `interactive` is true.
+pub fn run<S: Storage>(
+    machine: &mut StateMachine<S>,
+    mut input: impl BufRead,
+    mut output: impl Write,
+    interactive: bool,
+) -> io::Result<()> {
     let mut buffer = Vec::new();
     loop {
         if interactive {
@@ -183,7 +187,13 @@ pub fn run(mut input: impl BufRead, mut output: impl Write, interactive: bool) -
 
 #[cfg(test)]
 mod tests {
+    use drest_storage::MemStorage;
+
     use super::*;
+
+    fn memory() -> StateMachine<MemStorage> {
+        StateMachine::new(MemStorage::new())
+    }
 
     fn put(key: &str, value: &str) -> Input {
         Input::Command(Command::Put {
@@ -289,7 +299,13 @@ mod tests {
     #[test]
     fn invalid_utf8_line_is_an_error_and_the_session_continues() {
         let mut output = Vec::new();
-        run(&b"put x \xff\nget x\n"[..], &mut output, false).unwrap();
+        run(
+            &mut memory(),
+            &b"put x \xff\nget x\n"[..],
+            &mut output,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "error: the line is not valid UTF-8\n(nil)\n"
@@ -299,7 +315,7 @@ mod tests {
     #[test]
     fn interactive_session_shows_the_prompt() {
         let mut output = Vec::new();
-        run("get x\n".as_bytes(), &mut output, true).unwrap();
+        run(&mut memory(), "get x\n".as_bytes(), &mut output, true).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "drest> (nil)\ndrest> \n"

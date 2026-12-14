@@ -50,6 +50,7 @@ version = "0.0.0"
 dependencies = [
  "drest-core",
  "drest-storage",
+ "tempfile",
 ]
 
 [[package]]
