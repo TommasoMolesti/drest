@@ -1,6 +1,6 @@
 # Milestone 2: Single node, on disk
 
-**Status:** approved on 2026-12-14, in progress.
+**Status:** done on 2026-12-14.
 
 ## Goal
 
@@ -72,6 +72,6 @@ Three pull requests, each working on its own:
 
 ## Done when
 
-- [ ] The oracle above is implemented and passes in CI.
-- [ ] The demo works by hand: write, kill, restart, read.
-- [ ] The issue for this milestone is closed by pull requests that went through the review flow.
+- [x] The oracle above is implemented and passes in CI.
+- [x] The demo works by hand: write, kill, restart, read.
+- [x] The issue for this milestone is closed by pull requests that went through the review flow.
