@@ -133,6 +133,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     }
     match (seed, seeds) {
         (Some(seed), None) => {
+            if seed > MAX_SEED {
+                return Err(format!("seeds go up to {MAX_SEED}"));
+            }
             options.seeds = seed..seed + 1;
             options.single = true;
         }

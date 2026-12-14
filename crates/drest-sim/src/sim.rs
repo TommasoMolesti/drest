@@ -30,6 +30,7 @@ pub struct Config {
     /// millionths.
     pub drop_per_million: u64,
     /// How long a client waits for an answer before it tries the next node.
+    /// Must be longer than `2 * max_delay`; see [`Config::validate`].
     pub client_timeout: u64,
     /// Shortest pause of a client between two operations.
     pub min_think: u64,
@@ -83,6 +84,12 @@ impl Config {
         }
         if self.drop_per_million > 1_000_000 {
             return Err("a probability is above one million per million".into());
+        }
+        // A request the client gave up on must reach its node before the
+        // retry is sent, or it could take effect after the operation was
+        // answered, and the checker would rightly call that a lost write.
+        if self.client_timeout <= 2 * self.max_delay {
+            return Err("the client timeout must be longer than two message delays".into());
         }
         Ok(())
     }
@@ -248,8 +255,10 @@ struct Simulation<N: Node, F> {
     node_ids: Vec<NodeId>,
     slots: Vec<Slot<N>>,
     clients: Vec<Client>,
-    /// Which client sent each request that has not been answered yet.
-    requests: BTreeMap<RequestId, usize>,
+    /// For each request no node has answered yet, the client that sent it
+    /// and the node it was sent to. A request the client gave up on stays
+    /// here, so that a late answer is still recorded in the trace.
+    requests: BTreeMap<RequestId, (usize, NodeId)>,
     next_message: u64,
     next_request: u64,
     next_value: u64,
@@ -406,7 +415,6 @@ where
             }
             Step::ClientTimeout { client, request } => {
                 if self.clients[client].waiting_for == Some(request) {
-                    self.requests.remove(&request);
                     self.send_request(client);
                 }
             }
@@ -423,7 +431,7 @@ where
         let request = self.next_request;
         self.next_request += 1;
         state.waiting_for = Some(request);
-        self.requests.insert(request, client);
+        self.requests.insert(request, (client, node));
         self.stats.requests += 1;
 
         let command = self.history.operations()[operation].command.clone();
@@ -506,8 +514,11 @@ where
             }
             Action::SetTimer(delay, timer) => {
                 let incarnation = self.slot(from).incarnation;
+                let Some(time) = self.now.checked_add(delay) else {
+                    panic!("node {from} set a timer {delay} ms ahead, past the end of time");
+                };
                 self.schedule(
-                    self.now + delay,
+                    time,
                     Step::Timer {
                         node: from,
                         incarnation,
@@ -516,9 +527,15 @@ where
                 );
             }
             Action::Respond(request, result) => {
-                let Some(client) = self.requests.remove(&request) else {
-                    return; // Already answered, or never sent.
+                let Some((client, sent_to)) = self.requests.remove(&request) else {
+                    panic!(
+                        "node {from} answered request {request}, which is not waiting for an answer"
+                    );
                 };
+                assert_eq!(
+                    sent_to, from,
+                    "node {from} answered request {request}, which was sent to node {sent_to}"
+                );
                 let value = match &result {
                     Ok(Response::Value(value)) => Some(value.as_deref().map(text)),
                     _ => None,

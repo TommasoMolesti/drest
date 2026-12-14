@@ -43,7 +43,8 @@ pub trait Context<M: Message> {
     /// unless the node crashes first.
     fn set_timer(&mut self, delay: u64, timer: TimerId);
 
-    /// Answers the client request `request`.
+    /// Answers the client request `request`. A node answers only requests
+    /// it received, each at most once.
     fn respond(&mut self, request: RequestId, result: Result<Response, Error>);
 
     /// A random number. In the simulator it comes from the run's seed.
