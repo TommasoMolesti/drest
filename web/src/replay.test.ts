@@ -135,10 +135,15 @@ describe('sample election trace', () => {
 describe('reference trace of the simulator, seed 42', () => {
   const parsed = parseTrace(simulatorTrace)
 
-  it('is read, with every node up and every message finished or in flight', () => {
+  it('is read, every event described', () => {
     expect(parsed.header).toEqual({ format: 'drest-trace', version: 1, nodes: [1, 2, 3], seed: 42 })
-    const end = snapshotAt(parsed, endTime(parsed))
-    expect(end.nodes.every((node) => node.up)).toBe(true)
     expect(parsed.events.every((event) => describeEvent(event) !== 'unknown event')).toBe(true)
+  })
+
+  it('shows a crashed node as down', () => {
+    const crash = parsed.events.find((event) => event.kind === 'node_crashed')
+    expect(crash).toBeDefined()
+    const node = snapshotAt(parsed, crash!.t).nodes.find((n) => n.id === crash!.node)
+    expect(node?.up).toBe(false)
   })
 })

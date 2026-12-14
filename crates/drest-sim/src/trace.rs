@@ -12,6 +12,16 @@ pub const TRACE_VERSION: u32 = 1;
 pub enum Event {
     /// The node starts for the first time.
     NodeStarted { node: NodeId },
+    /// The node stops. With `power_loss`, its disk also loses what was not
+    /// synced.
+    NodeCrashed { node: NodeId, power_loss: bool },
+    /// The node starts again after a crash, from what is on its disk.
+    NodeRestarted { node: NodeId },
+    /// The network splits: nodes in different groups cannot reach each
+    /// other.
+    NetworkPartitioned { groups: Vec<Vec<NodeId>> },
+    /// Every node can reach every other node again.
+    NetworkHealed,
     /// `node` sends message `id` to `to`.
     MessageSent {
         node: NodeId,
