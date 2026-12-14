@@ -64,10 +64,11 @@ pub(crate) struct Replay {
 
 /// Reads all records of a log.
 ///
-/// An incomplete last record, or a complete last record whose payload
-/// checksum does not match, is a write interrupted by a crash: it was never
-/// acknowledged, so it is left out. Any other damage is corruption and is
-/// reported as an error rather than guessed around.
+/// An incomplete last record, a complete last record whose payload checksum
+/// does not match, or a run of zero bytes up to the end of the log (which
+/// some file systems leave after a power failure) is a write interrupted by
+/// a crash: it was never acknowledged, so it is left out. Any other damage
+/// is corruption and is reported as an error rather than guessed around.
 pub(crate) fn replay(log: &[u8]) -> Result<Replay, StorageError> {
     let mut records = Vec::new();
     let mut pos = 0;
@@ -78,6 +79,9 @@ pub(crate) fn replay(log: &[u8]) -> Result<Replay, StorageError> {
         let payload_len = u32_at(header, 0) as usize;
         let payload_crc = u32_at(header, 4);
         if crc32fast::hash(&header[..8]) != u32_at(header, 8) {
+            if log[pos..].iter().all(|&byte| byte == 0) {
+                break;
+            }
             return Err(StorageError::corruption(format!(
                 "log record header at byte {pos} has a wrong checksum"
             )));
@@ -196,6 +200,28 @@ mod tests {
             assert_eq!(replay.records, records[..complete], "length {len}");
             assert_eq!(replay.valid_len, ends[complete], "length {len}");
         }
+    }
+
+    #[test]
+    fn a_zero_filled_tail_is_an_interrupted_write() {
+        let (log, records) = sample();
+        for zeros in [1, HEADER_LEN, 30] {
+            let mut padded = log.clone();
+            padded.resize(log.len() + zeros, 0);
+            let replay = replay(&padded).unwrap();
+            assert_eq!(replay.records, records, "{zeros} zero bytes");
+            assert_eq!(replay.valid_len, log.len(), "{zeros} zero bytes");
+        }
+    }
+
+    #[test]
+    fn a_bad_header_followed_by_data_is_corruption() {
+        let (log, _) = sample();
+        let mut padded = log.clone();
+        padded.extend_from_slice(&[0; HEADER_LEN]);
+        padded.push(1);
+        let error = replay(&padded).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]
