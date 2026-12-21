@@ -17,8 +17,8 @@ Each entry:
 ## 2026-12-21: a test store called correct applied retried operations twice
 
 - **What went wrong:** in milestone 3 an agent wrote `Slow`, a test store in `crates/drest-sim/tests/simulation.rs` described as "a correct store that answers slowly". It applied every request it received, so a client's retry of an operation already applied took effect a second time: a retried delete answered that the key did not exist. The lost-write check never noticed, so the test passed for months.
-- **How it was caught:** the linearizability checker of #28, on its first full run: seed 0 of that test was not linearizable.
-- **Fix:** the pull request for #28 makes `Slow` remember each client operation's answer and give it again to a retry, as Raft's sessions do; the test's assertions are unchanged.
+- **How it was caught:** the linearizability checker of #28, on its first full run: seed 0 of that test was not linearizable. The reviewer of the checker's pull request then asked for the fix to go in its own pull request, as AGENTS.md requires for changes to the maintainer's tests.
+- **Fix:** a separate pull request, merged before the checker because the test is an oracle the maintainer owns, makes `Slow` remember each client operation's answer and give it again to a retry, as Raft's sessions do; the test's assertions are unchanged.
 - **Rule changed:** none. Lesson: a test double that claims to be correct should be checked by the strictest checker available, not only by the one in place when it was written.
 
 ## 2026-12-21: oracles 3 and 5 measured something close to, but not, what they ask

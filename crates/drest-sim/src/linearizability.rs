@@ -18,14 +18,15 @@
 //! (operations placed, value of the key) already explored are remembered and
 //! not explored again, which keeps the search fast on real histories.
 //!
-//! An operation that never got an answer, or got an error, may have taken
-//! effect or not: it has no answer in the list, so the search may place it
+//! An operation refused as invalid (an empty key, a key or value too
+//! large) took no effect and is left out. One that never got an answer, or
+//! got another error, may have taken effect or not: it has no answer in the list, so the search may place it
 //! at any instant after its call, or never. Its own answer, if any, is not
 //! checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use drest_core::{Command, Response};
+use drest_core::{Command, Error, Response};
 
 use crate::history::{Operation, Stamp, Violation};
 
@@ -59,10 +60,15 @@ fn ops_of(operations: &[&Operation]) -> Vec<Op> {
     operations
         .iter()
         .filter_map(|operation| {
-            let answered = operation
-                .completed
-                .as_ref()
-                .and_then(|c| c.result.as_ref().ok().map(|r| (c.at, r.clone())));
+            let answered = match operation.completed.as_ref().map(|c| (c.at, &c.result)) {
+                Some((at, Ok(response))) => Some((at, response.clone())),
+                // Refused before it reached any state: it took no effect.
+                Some((
+                    _,
+                    Err(Error::EmptyKey | Error::KeyTooLong { .. } | Error::ValueTooLarge { .. }),
+                )) => return None,
+                Some((_, Err(_))) | None => None,
+            };
             // A read with no answer to explain changes nothing.
             if answered.is_none() && matches!(operation.command, Command::Get { .. }) {
                 return None;
@@ -540,17 +546,37 @@ mod tests {
     }
 
     #[test]
-    fn an_error_counts_as_no_answer() {
+    fn a_failure_counts_as_no_answer() {
         let failed = op(
             Command::Put {
                 key: b"k".to_vec(),
                 value: b"b".to_vec(),
             },
             2,
-            Some((3, Err(Error::EmptyKey))),
+            Some((3, Err(Error::Storage(std::io::Error::other("disk").into())))),
         );
         assert!(ok(&[put("a", 0, 1), failed.clone(), get(Some("b"), 4, 5)]));
         assert!(ok(&[put("a", 0, 1), failed, get(Some("a"), 4, 5)]));
+    }
+
+    #[test]
+    fn a_write_refused_as_invalid_takes_no_effect() {
+        for error in [
+            Error::EmptyKey,
+            Error::KeyTooLong { len: 1 },
+            Error::ValueTooLarge { len: 1 },
+        ] {
+            let refused = op(
+                Command::Put {
+                    key: b"k".to_vec(),
+                    value: b"b".to_vec(),
+                },
+                2,
+                Some((3, Err(error))),
+            );
+            assert!(ok(&[put("a", 0, 1), refused.clone(), get(Some("a"), 4, 5)]));
+            assert!(!ok(&[put("a", 0, 1), refused, get(Some("b"), 4, 5)]));
+        }
     }
 
     #[test]
