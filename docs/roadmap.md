@@ -11,7 +11,7 @@ The simulator comes **before** Raft: agents must never write consensus code with
 | 2 | Single node, on disk | LSM-tree: write-ahead log, memtable, SSTables, compaction | Kill the process mid-write, restart, data is there | Randomized crash tests compared against a reference model |
 | 3 | Deterministic simulator | Simulated network, clock and disk; seeded scheduler; fault injection | Same seed, same run, byte for byte; the visualizer runs the real simulator in WebAssembly | Determinism check: two runs of a seed produce identical traces |
 | 4 | Raft, basic | Leader election and log replication on 3 to 5 nodes | Kill the leader, watch a new one get elected | Invariants: at most one leader per term, committed entries never lost, logs never diverge after commit |
-| 5a | Linearizability, snapshots, fast reads | A linearizability checker; snapshots and log compaction; reads with ReadIndex | A restarted node catches up from a snapshot; reads skip the log; reads that skip ReadIndex are caught serving stale values | The linearizability checker over the recorded client history |
+| 5a | Linearizability, snapshots, fast reads | A linearizability checker; snapshots and log compaction; reads with ReadIndex | A restarted node catches up from a snapshot; reads skip the log | The linearizability checker over the recorded client history |
 | 5b | Membership changes | Adding and removing one node at a time | The cluster grows and shrinks while serving traffic | The linearizability checker, with members changing during the run |
 | 6 | Showcase | Public visualizer, write-ups, case study | Anyone can open the page, pick a seed and break the cluster | People understand it |
 

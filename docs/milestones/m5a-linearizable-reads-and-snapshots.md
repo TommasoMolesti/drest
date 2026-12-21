@@ -12,7 +12,7 @@ Three things, in this order:
 2. **Snapshots.** A node saves its state machine to disk every 100 applied entries and cuts its log there, so logs stop growing without limit. A follower too far behind gets the leader's snapshot instead of the entries it lacks.
 3. **Fast reads.** A `get` no longer goes through the log: the leader answers it after confirming, with one round of heartbeats, that it is still the leader (ReadIndex).
 
-The demo: in the visualizer, a run with crashes shows nodes taking snapshots and a restarted node catching up from the leader's snapshot; reads are answered without new log entries; and the checker, switched to a Raft that answers reads without ReadIndex, finds a stale read.
+The demo: in the visualizer, a run with crashes shows nodes taking snapshots and a restarted node catching up from the leader's snapshot, and reads are answered without new log entries. That the checker catches stale reads is shown by oracle 3, in the tests, not in the visualizer. (Corrected by the maintainer on 2026-12-21: the read option that skips ReadIndex stays hidden.)
 
 ## Design
 
