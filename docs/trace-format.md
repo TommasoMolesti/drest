@@ -14,7 +14,7 @@ A trace records one simulation run, event by event. The simulator writes it; the
 ## Header
 
 ```json
-{"format":"drest-trace","version":2,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
+{"format":"drest-trace","version":3,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
 ```
 
 | Field | Type | Meaning |
@@ -71,6 +71,8 @@ Additional fields depend on the kind. Readers ignore kinds they do not know.
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
 | `entry_applied` | `index` (integer, from 1), `term` (integer) | `node` applies the log entry at `index`, created by a leader in `term`, to its state machine. |
+| `snapshot_taken` | `index` (integer), `term` (integer) | `node` saves a snapshot of its state machine up to the entry at `index`, of `term`, and cuts its log there. |
+| `snapshot_installed` | `index` (integer), `term` (integer) | `node` replaces its state machine with the leader's snapshot up to the entry at `index`, of `term`. Its next applied entry is `index + 1`. |
 
 ### Clients
 
@@ -83,12 +85,12 @@ Additional fields depend on the kind. Readers ignore kinds they do not know.
 
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
-| `violation` *(cluster)* | `description` (string) | The simulator's checks found a problem, which became visible at this time: a lost write, two leaders in one term, different entries applied at one index, or an operation applied twice. |
+| `violation` *(cluster)* | `description` (string) | The simulator's checks found a problem: a lost write, two leaders in one term, different entries applied at one index, or an operation applied twice, at the time it became visible; or operations on a key that are not linearizable, found when the whole history is checked at the end of the run, and so written at the run's last event (the description gives the time of the first answer no order explains). |
 
 ## Example
 
 ```json
-{"format":"drest-trace","version":2,"nodes":[1,2,3],"seed":null,"protocol":"raft"}
+{"format":"drest-trace","version":3,"nodes":[1,2,3],"seed":null,"protocol":"raft"}
 {"t":0,"kind":"node_started","node":1}
 {"t":150,"kind":"role_changed","node":1,"role":"candidate","term":1}
 {"t":150,"kind":"message_sent","node":1,"id":1,"to":2,"type":"RequestVote"}
@@ -104,6 +106,7 @@ A complete hand-written example, an election followed by a leader crash, is in `
 
 ### History
 
+- **Version 3** (milestone 5a): new kinds `snapshot_taken` and `snapshot_installed`. Readers of version 2 can read a version 3 trace by ignoring them; the version still goes up because the milestone 5a spec asks for it.
 - **Version 2** (milestone 4): the header gets `protocol`; `client_request` gets `client` and `seq`; `client_response` gets `leader`; new kind `entry_applied`.
 - **Version 1** (milestone 3): `node` becomes optional, for cluster events; new kinds `network_partitioned`, `network_healed` and `violation`; `node_crashed` gets `power_loss`; seeds are limited to 2^53 − 1.
 - **Version 0** (milestone 0): first version.
