@@ -10,7 +10,7 @@ use drest_core::{
     Applied, Command, Context, Error, Message, Node, NodeId, RequestId, Response, Role, Session,
     TimerId,
 };
-use drest_sim::{Config, Protocol, run, run_naive, simulate};
+use drest_sim::{Config, Protocol, run, run_naive, run_raft, simulate};
 
 #[derive(Debug, Clone)]
 enum Never {}
@@ -318,15 +318,23 @@ fn naive_replication_reports_no_roles_or_entries() {
 
 #[test]
 fn the_protocol_is_chosen_by_name() {
+    assert_eq!(Protocol::from_name("raft"), Some(Protocol::Raft));
     assert_eq!(Protocol::from_name("naive"), Some(Protocol::Naive));
     assert_eq!(Protocol::from_name("paxos"), None);
     let mut config = Config::new(9);
     config.trace = true;
+    // Raft is the default.
+    assert_eq!(config.protocol, Protocol::Raft);
+    let report = simulate(&config);
+    assert_eq!(report.trace, run_raft(&config).trace);
+    let header = json(report.trace.as_deref().unwrap().lines().next().unwrap());
+    assert_eq!(header["protocol"], "raft");
+    assert_eq!(header["version"], 2);
+    config.protocol = Protocol::Naive;
     let report = simulate(&config);
     assert_eq!(report.trace, run_naive(&config).trace);
     let header = json(report.trace.as_deref().unwrap().lines().next().unwrap());
     assert_eq!(header["protocol"], "naive");
-    assert_eq!(header["version"], 2);
 }
 
 /// A node that, every time it starts, rebuilds its state by applying the
@@ -373,4 +381,25 @@ fn a_node_that_restarts_may_apply_its_log_again() {
         restarts += report.stats.restarts;
     }
     assert!(restarts > 0, "no node restarted");
+}
+
+#[test]
+fn only_naive_replication_needs_a_timeout_longer_than_a_round_trip() {
+    let mut config = Config::new(0);
+    config.client_timeout = 20;
+    assert_eq!(config.validate(), Ok(()));
+    config.protocol = Protocol::Naive;
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn times_past_the_limit_are_refused_for_every_protocol() {
+    for protocol in Protocol::ALL {
+        let mut config = Config::new(0);
+        config.protocol = protocol;
+        config.duration = drest_sim::MAX_TIME;
+        assert_eq!(config.validate(), Ok(()), "{}", protocol.name());
+        config.duration = drest_sim::MAX_TIME + 1;
+        assert!(config.validate().is_err(), "{}", protocol.name());
+    }
 }

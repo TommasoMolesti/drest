@@ -26,7 +26,7 @@ mod trace;
 pub use disk::SimDisk;
 pub use history::{Completion, History, Operation, Stamp, Violation};
 pub use rng::{MAX_SEED, Rng};
-pub use sim::{Config, Protocol, Report, Stats, run};
+pub use sim::{Config, MAX_TIME, Protocol, Report, Stats, run};
 pub use trace::{Event, TRACE_VERSION, TraceWriter};
 
 /// Runs the protocol [`Config::protocol`] names with the settings in

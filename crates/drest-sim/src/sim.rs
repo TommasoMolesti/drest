@@ -156,6 +156,18 @@ impl Config {
         {
             return Err("a minimum is larger than its maximum".into());
         }
+        let times = [
+            self.duration,
+            self.max_delay,
+            self.max_think,
+            self.client_timeout,
+            self.max_fault_interval,
+            self.max_downtime,
+            self.max_partition,
+        ];
+        if times.iter().any(|&t| t > MAX_TIME) {
+            return Err(format!("times must be at most {MAX_TIME} ms"));
+        }
         if self.min_fault_interval == 0 {
             return Err("faults need at least 1 ms between them".into());
         }
@@ -174,6 +186,11 @@ impl Config {
         Ok(())
     }
 }
+
+/// The longest time any setting may give, in milliseconds: about 35
+/// years. The simulator adds such times to the clock, and keeping each of
+/// them below 2^40 keeps the sums far from overflowing.
+pub const MAX_TIME: u64 = 1 << 40;
 
 /// Counts of what happened in a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
