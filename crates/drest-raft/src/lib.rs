@@ -21,12 +21,22 @@
 //!   it.
 //! - **Durability.** Term, vote and log are synced to disk ([`log`]) before
 //!   anything that depends on them is sent. The commit index and the state
-//!   machine live in memory: after a restart the node learns the commit
-//!   index from the leader and applies the committed log from the start.
+//!   machine live in memory: after a restart the node starts from its
+//!   snapshot, learns the commit index from the leader and applies the
+//!   committed log after the snapshot.
+//! - **Snapshots.** After applying every hundredth entry a node saves its
+//!   state machine and sessions and cuts its log there; a follower that
+//!   needs entries the leader has cut gets the leader's snapshot.
 //! - **Sessions.** The state machine remembers, for each client, the last
 //!   operation it applied and its answer. An operation applied before is
 //!   not applied again: the node answers with the remembered result.
-//! - **Reads** go through the log like writes.
+//! - **Reads** skip the log (ReadIndex, section 6.4 of the thesis). Once
+//!   the leader has committed an entry of its own term, it notes its commit
+//!   index as the read's index and sends a round of
+//!   [`ReadHeartbeat`](RaftMessage::ReadHeartbeat)s. When a majority, counting itself, has
+//!   answered in its term, no other leader can have been elected when the
+//!   read arrived; it answers from its state machine once it has applied
+//!   up to the read's index.
 
 pub mod log;
 
@@ -85,6 +95,12 @@ pub enum RaftMessage {
     /// needs entries the leader has cut from its log. The follower answers
     /// with an `AppendResponse`.
     InstallSnapshot { term: u64, snapshot: Snapshot },
+    /// The leader of `term` asks whether it is still the leader, for the
+    /// reads it numbered up to `round`. A follower treats it as a
+    /// heartbeat.
+    ReadHeartbeat { term: u64, round: u64 },
+    /// The answer to a `ReadHeartbeat`, in the follower's current `term`.
+    ReadHeartbeatResponse { term: u64, round: u64 },
 }
 
 impl Message for RaftMessage {
@@ -95,6 +111,8 @@ impl Message for RaftMessage {
             RaftMessage::AppendEntries { .. } => "AppendEntries",
             RaftMessage::AppendResponse { .. } => "AppendResponse",
             RaftMessage::InstallSnapshot { .. } => "InstallSnapshot",
+            RaftMessage::ReadHeartbeat { .. } => "ReadHeartbeat",
+            RaftMessage::ReadHeartbeatResponse { .. } => "ReadHeartbeatResponse",
         }
     }
 }
@@ -122,6 +140,28 @@ pub struct RaftNode<D> {
     next_timer: TimerId,
     election_timer: Option<TimerId>,
     heartbeat_timer: Option<TimerId>,
+    /// While the leader, the reads waiting for their round of heartbeats
+    /// or for the state machine to catch up, oldest first.
+    reads: Vec<Read>,
+    /// The number of the latest round of read heartbeats this node sent.
+    round: u64,
+    /// While the leader, the latest round each other node answered in the
+    /// current term.
+    round_acked: BTreeMap<NodeId, u64>,
+    /// Wrong on purpose, for tests only: answer reads at once from the
+    /// state machine, without ReadIndex.
+    unsafe_reads: bool,
+}
+
+/// A read waiting at the leader.
+#[derive(Debug)]
+struct Read {
+    request: RequestId,
+    command: Command,
+    /// The round of heartbeats that must confirm the leader, and the index
+    /// the state machine must reach; `None` until the leader has committed
+    /// an entry of its term.
+    ready: Option<(u64, u64)>,
 }
 
 impl<D: Disk> RaftNode<D> {
@@ -149,6 +189,10 @@ impl<D: Disk> RaftNode<D> {
             next_timer: 0,
             election_timer: None,
             heartbeat_timer: None,
+            reads: Vec::new(),
+            round: 0,
+            round_acked: BTreeMap::new(),
+            unsafe_reads: false,
         })
     }
 
@@ -165,6 +209,15 @@ impl<D: Disk> RaftNode<D> {
     /// The index of the last entry the node applied.
     pub fn last_applied(&self) -> u64 {
         self.last_applied
+    }
+
+    /// For tests only, and wrong on purpose: the leader answers reads at
+    /// once from its state machine, without checking that it is still the
+    /// leader. A leader cut off from the others then serves old values.
+    #[doc(hidden)]
+    pub fn with_unsafe_reads(mut self) -> Self {
+        self.unsafe_reads = true;
+        self
     }
 
     /// The index of the last entry its snapshot covers, or 0.
@@ -255,6 +308,9 @@ impl<D: Disk> RaftNode<D> {
             // The operations may still commit under the next leader; the
             // clients retry, and their sessions keep them from applying
             // twice.
+            for read in std::mem::take(&mut self.reads) {
+                ctx.respond(read.request, Err(Error::NotLeader { leader }));
+            }
             for (_, requests) in std::mem::take(&mut self.waiting) {
                 for request in requests {
                     ctx.respond(request, Err(Error::NotLeader { leader }));
@@ -297,6 +353,7 @@ impl<D: Disk> RaftNode<D> {
         let next = self.state.last_index() + 1;
         self.next_index = Self::peers(ctx).into_iter().map(|p| (p, next)).collect();
         self.match_index = Self::peers(ctx).into_iter().map(|p| (p, 0)).collect();
+        self.round_acked = Self::peers(ctx).into_iter().map(|p| (p, 0)).collect();
         // An entry of its own term lets the leader commit what earlier
         // leaders left uncommitted.
         self.append(
@@ -379,6 +436,111 @@ impl<D: Disk> RaftNode<D> {
             index -= 1;
         }
         self.apply_committed(ctx);
+        self.start_read_round(ctx);
+    }
+
+    /// Whether the leader has committed an entry of its current term, so
+    /// that its commit index is at least that of any earlier leader.
+    fn committed_in_term(&self) -> bool {
+        self.state.term_at(self.commit_index) == Some(self.state.term())
+    }
+
+    /// Gives the reads that have no round yet the next one, and sends it.
+    fn start_read_round<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
+        if self.role != Role::Leader
+            || !self.committed_in_term()
+            || self.reads.iter().all(|read| read.ready.is_some())
+        {
+            return;
+        }
+        self.round += 1;
+        let ready = Some((self.round, self.commit_index));
+        for read in self.reads.iter_mut().filter(|read| read.ready.is_none()) {
+            read.ready = ready;
+        }
+        let message = RaftMessage::ReadHeartbeat {
+            term: self.state.term(),
+            round: self.round,
+        };
+        for peer in Self::peers(ctx) {
+            ctx.send(peer, message.clone());
+        }
+        self.serve_reads(ctx);
+    }
+
+    /// Answers the reads whose round a majority confirmed and whose index
+    /// the state machine has reached, in order.
+    fn serve_reads<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
+        if self.role != Role::Leader {
+            return;
+        }
+        let majority = Self::majority(ctx);
+        let mut acked: Vec<u64> = self.round_acked.values().copied().collect();
+        acked.sort_unstable_by(|a, b| b.cmp(a));
+        // The highest round that this node and enough others answered.
+        let confirmed = if majority <= 1 {
+            self.round
+        } else {
+            acked.get(majority - 2).copied().unwrap_or(0)
+        };
+        // A node applies every entry as soon as it learns it is committed,
+        // so a leader has always applied up to its commit index; the wait
+        // costs nothing, and keeps reads right if applying ever lags.
+        let applied = self.last_applied;
+        let (now, later): (Vec<Read>, Vec<Read>) = std::mem::take(&mut self.reads)
+            .into_iter()
+            .partition(|read| {
+                read.ready
+                    .is_some_and(|(round, index)| round <= confirmed && index <= applied)
+            });
+        self.reads = later;
+        for read in now {
+            let result = self.machine.apply(read.command);
+            ctx.respond(read.request, result);
+        }
+    }
+
+    fn on_read_heartbeat<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        from: NodeId,
+        term: u64,
+        round: u64,
+    ) {
+        if term >= self.state.term() {
+            if term > self.state.term() || self.role != Role::Follower {
+                self.become_follower(ctx, term, Some(from));
+            } else {
+                self.leader = Some(from);
+            }
+            self.reset_election_timer(ctx);
+        }
+        ctx.send(
+            from,
+            RaftMessage::ReadHeartbeatResponse {
+                term: self.state.term(),
+                round,
+            },
+        );
+    }
+
+    fn on_read_heartbeat_response<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        from: NodeId,
+        term: u64,
+        round: u64,
+    ) {
+        if term > self.state.term() {
+            self.become_follower(ctx, term, None);
+            return;
+        }
+        if self.role != Role::Leader || term != self.state.term() {
+            return;
+        }
+        let acked = self.round_acked.entry(from).or_insert(0);
+        *acked = (*acked).max(round);
+        self.serve_reads(ctx);
     }
 
     fn apply_committed<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
@@ -419,6 +581,7 @@ impl<D: Disk> RaftNode<D> {
                 self.take_snapshot(ctx, entry.term);
             }
         }
+        self.serve_reads(ctx);
     }
 
     fn on_install_snapshot<C: Context<RaftMessage>>(
@@ -695,6 +858,12 @@ impl<D: Disk> Node for RaftNode<D> {
             RaftMessage::InstallSnapshot { term, snapshot } => {
                 self.on_install_snapshot(ctx, from, term, snapshot)
             }
+            RaftMessage::ReadHeartbeat { term, round } => {
+                self.on_read_heartbeat(ctx, from, term, round)
+            }
+            RaftMessage::ReadHeartbeatResponse { term, round } => {
+                self.on_read_heartbeat_response(ctx, from, term, round)
+            }
         }
     }
 
@@ -730,6 +899,20 @@ impl<D: Disk> Node for RaftNode<D> {
             if *seq == session.seq {
                 ctx.respond(request, result.clone());
             }
+            return;
+        }
+        if let Command::Get { .. } = command {
+            if self.unsafe_reads {
+                let result = self.machine.apply(command);
+                ctx.respond(request, result);
+                return;
+            }
+            self.reads.push(Read {
+                request,
+                command,
+                ready: None,
+            });
+            self.start_read_round(ctx);
             return;
         }
         if let Some(requests) = self.waiting.get_mut(&session) {
