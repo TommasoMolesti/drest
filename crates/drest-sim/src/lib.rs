@@ -7,7 +7,9 @@
 //! [`drest_core::Node`]. As the run goes, the [`History`] of client
 //! operations is checked for lost writes, and what nodes report about their
 //! roles and the log entries they apply is checked for two leaders in one
-//! term, different entries at one index and operations applied twice.
+//! term, different entries at one index and operations applied twice. At
+//! the end of the run, the whole history is checked for linearizability
+//! ([`linearizability`]).
 //!
 //! [`simulate`] runs Raft ([`drest_raft::RaftNode`]) by default.
 //! [`naive::NaiveNode`] is a replication protocol that is wrong on purpose,
@@ -18,6 +20,7 @@
 mod checks;
 mod disk;
 mod history;
+pub mod linearizability;
 pub mod naive;
 mod rng;
 mod sim;

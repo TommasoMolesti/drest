@@ -236,8 +236,9 @@ pub struct Stats {
 pub struct Report {
     /// The seed of the run.
     pub seed: u64,
-    /// What the checks found, in order: lost writes, two leaders in a
-    /// term, different entries at one index, operations applied twice.
+    /// What the checks found: lost writes, two leaders in a term, different
+    /// entries at one index and operations applied twice, in the order they
+    /// happened, then the keys whose operations are not linearizable.
     pub violations: Vec<Violation>,
     /// The trace, if [`Config::trace`] was set.
     pub trace: Option<String>,
@@ -502,6 +503,9 @@ where
             self.now = time;
             self.processed += 1;
             self.handle(step);
+        }
+        for violation in crate::linearizability::check(self.history.operations()) {
+            self.report(violation);
         }
 
         Report {
