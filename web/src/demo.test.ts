@@ -2,7 +2,8 @@
 
 // The milestone 5a demo, checked on the run the page shows first: Raft,
 // seed 42, ten simulated seconds. Nodes take snapshots, a restarted node
-// catches up from the leader's snapshot, and reads are answered.
+// catches up from the leader's snapshot, and reads are answered without
+// new log entries.
 
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -31,10 +32,13 @@ describe('milestone 5a demo, Raft seed 42', () => {
   })
 
   it('shows a restarted node catching up from the leader snapshot', () => {
+    // Nodes back up after a restart, and not crashed since.
     const restarted = new Set<number>()
     const install = demo.events.find((event) => {
       if (event.kind === 'node_restarted') {
         restarted.add(event.node)
+      } else if (event.kind === 'node_crashed') {
+        restarted.delete(event.node)
       }
       return event.kind === 'snapshot_installed' && restarted.has(event.node)
     })
@@ -45,16 +49,25 @@ describe('milestone 5a demo, Raft seed 42', () => {
     expect(node).toMatchObject({ up: true, snapshot: install.index, applied: install.index })
   })
 
-  it('answers reads, confirmed by read heartbeats', () => {
-    const gets = new Set(
-      demo.events.flatMap((event) =>
-        event.kind === 'client_request' && event.op === 'get' ? [event.id] : [],
-      ),
-    )
-    const answered = demo.events.filter(
-      (event) => event.kind === 'client_response' && event.ok && gets.has(event.id),
-    )
-    expect(answered.length).toBeGreaterThan(0)
+  it('answers reads without new log entries, confirmed by read heartbeats', () => {
+    // A read through the log is answered only after its entry is applied,
+    // so a read with no entry applied anywhere between its request and its
+    // answer skipped the log.
+    const sentAt = new Map<number, number>()
+    let lastApplied = -1
+    let withoutLog = 0
+    for (const event of demo.events) {
+      if (event.kind === 'client_request' && event.op === 'get') {
+        sentAt.set(event.id, event.t)
+      } else if (event.kind === 'entry_applied') {
+        lastApplied = event.t
+      } else if (event.kind === 'client_response' && event.ok && sentAt.has(event.id)) {
+        if (lastApplied < sentAt.get(event.id)!) {
+          withoutLog++
+        }
+      }
+    }
+    expect(withoutLog).toBeGreaterThan(0)
     expect(demo.events.some((event) => event.kind === 'message_sent' && event.type === 'ReadHeartbeat')).toBe(
       true,
     )

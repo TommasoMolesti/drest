@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-21: a milestone called done before its demo was checked
+
+- **What went wrong:** in #37 the author agent changed the README status to "milestone 5a is done", although the spec's "Done when" asks for the demo to work by hand in the visualizer and nobody had looked at the page: the in-app browser needed an approval that could not be given over Remote Control. The same pull request's demo test checked only that some reads were answered and some read heartbeats sent, which a Raft that still put reads in the log would also pass.
+- **How it was caught:** review of #37 by the reviewer agent.
+- **Fix:** #37 says the milestone waits for its demo to be checked by hand, and the test now requires reads answered with no log entry applied between their request and their answer.
+- **Rule changed:** none. Lesson: a status line repeats the spec's "Done when" list, so it can say done only when every item is ticked, the manual ones included.
+
 ## 2026-12-21: a read round from before a restart could confirm a new read
 
 - **What went wrong:** in #36 the author agent numbered the leader's rounds of read heartbeats with a counter kept in memory, which starts again from 0 when a node restarts, and let a follower answer a heartbeat of an older term with its own, newer term and the old round. A leader that crashed, restarted and won a later term could take a delayed answer to a round sent before the crash as an answer to its new round of the same number, and serve a stale read. A round that the network lost was also never sent again, so a read could wait until another read came.
