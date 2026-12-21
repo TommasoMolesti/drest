@@ -1,6 +1,6 @@
 # Trace format
 
-**Version:** 1
+**Version:** 2
 
 A trace records one simulation run, event by event. The simulator writes it; the visualizer and humans read it. Encoding decided in [ADR 11](adr/0011-encode-traces-as-json-lines.md).
 
@@ -14,7 +14,7 @@ A trace records one simulation run, event by event. The simulator writes it; the
 ## Header
 
 ```json
-{"format":"drest-trace","version":1,"nodes":[1,2,3],"seed":42}
+{"format":"drest-trace","version":2,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
 ```
 
 | Field | Type | Meaning |
@@ -23,6 +23,7 @@ A trace records one simulation run, event by event. The simulator writes it; the
 | `version` | integer | Version of this specification. Readers reject versions they do not know. |
 | `nodes` | array of integers | Ids of the nodes in the cluster, in display order. |
 | `seed` | integer or `null` | Seed of the simulation run, from 0 to 2^53 − 1 so that JavaScript reads it exactly; `null` for hand-written traces. |
+| `protocol` | string | The replication protocol the nodes run: `"raft"` or `"naive"` (wrong on purpose, see milestone 3). |
 
 ## Events
 
@@ -65,23 +66,29 @@ Additional fields depend on the kind. Readers ignore kinds they do not know.
 | --- | --- | --- |
 | `role_changed` | `role` (`"follower"`, `"candidate"` or `"leader"`), `term` (integer) | `node` changes Raft role or term. |
 
+### Log
+
+| Kind | Extra fields | Meaning |
+| --- | --- | --- |
+| `entry_applied` | `index` (integer, from 1), `term` (integer) | `node` applies the log entry at `index`, created by a leader in `term`, to its state machine. |
+
 ### Clients
 
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
-| `client_request` | `id` (integer, unique among client requests; counted separately from message ids), `op` (`"put"`, `"get"` or `"delete"`), `key` (string), `value` (string, only for `put`) | A client sends a request to `node`. |
-| `client_response` | `id` (the request id), `ok` (boolean), `value` (string or `null`, only for `get`) | `node` answers the request. |
+| `client_request` | `id` (integer, unique among client requests; counted separately from message ids), `client` (integer, the client's id, from 1), `seq` (integer, the number of the client's operation, from 1; a retry of an operation keeps it), `op` (`"put"`, `"get"` or `"delete"`), `key` (string), `value` (string, only for `put`) | Client `client` sends a request to `node`. |
+| `client_response` | `id` (the request id), `ok` (boolean), `value` (string or `null`, only for `get`), `leader` (node id, only when `node` answers that it is not the leader and knows who is) | `node` answers the request. A `not leader` answer has `ok` `false`; the client then retries the same operation elsewhere. |
 
 ### Checker
 
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
-| `violation` *(cluster)* | `description` (string) | The simulator's checker found a problem, such as a lost write, which became visible at this time. |
+| `violation` *(cluster)* | `description` (string) | The simulator's checks found a problem, which became visible at this time: a lost write, two leaders in one term, different entries applied at one index, or an operation applied twice. |
 
 ## Example
 
 ```json
-{"format":"drest-trace","version":1,"nodes":[1,2,3],"seed":null}
+{"format":"drest-trace","version":2,"nodes":[1,2,3],"seed":null,"protocol":"raft"}
 {"t":0,"kind":"node_started","node":1}
 {"t":150,"kind":"role_changed","node":1,"role":"candidate","term":1}
 {"t":150,"kind":"message_sent","node":1,"id":1,"to":2,"type":"RequestVote"}
@@ -97,5 +104,6 @@ A complete hand-written example, an election followed by a leader crash, is in `
 
 ### History
 
+- **Version 2** (milestone 4): the header gets `protocol`; `client_request` gets `client` and `seq`; `client_response` gets `leader`; new kind `entry_applied`.
 - **Version 1** (milestone 3): `node` becomes optional, for cluster events; new kinds `network_partitioned`, `network_healed` and `violation`; `node_crashed` gets `power_loss`; seeds are limited to 2^53 − 1.
 - **Version 0** (milestone 0): first version.
