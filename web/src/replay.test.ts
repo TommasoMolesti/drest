@@ -63,8 +63,8 @@ describe('snapshotAt', () => {
   it('starts with every node down, as a follower in term 0', () => {
     const snapshot = snapshotAt(trace(), 0)
     expect(snapshot.nodes).toEqual([
-      { id: 1, up: false, role: 'follower', term: 0, applied: 0 },
-      { id: 2, up: false, role: 'follower', term: 0, applied: 0 },
+      { id: 1, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0 },
+      { id: 2, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0 },
     ])
   })
 
@@ -103,8 +103,32 @@ describe('snapshotAt', () => {
       { t: 4, kind: 'entry_applied', node: 1, index: 1, term: 1 },
     )
     expect(snapshotAt(parsed, 2).nodes[0]).toMatchObject({ up: false, role: 'leader', term: 3, applied: 4 })
-    expect(snapshotAt(parsed, 3).nodes[0]).toEqual({ id: 1, up: true, role: 'follower', term: 3, applied: 0 })
+    expect(snapshotAt(parsed, 3).nodes[0]).toEqual({
+      id: 1,
+      up: true,
+      role: 'follower',
+      term: 3,
+      applied: 0,
+      snapshot: 0,
+    })
     expect(snapshotAt(parsed, 4).nodes[0].applied).toBe(1)
+  })
+
+  it('keeps a snapshot across a restart, and installs the leader\'s', () => {
+    const parsed = trace(
+      { t: 0, kind: 'node_started', node: 1 },
+      { t: 0, kind: 'node_started', node: 2 },
+      { t: 1, kind: 'entry_applied', node: 1, index: 100, term: 1 },
+      { t: 1, kind: 'snapshot_taken', node: 1, index: 100, term: 1 },
+      { t: 2, kind: 'entry_applied', node: 1, index: 130, term: 1 },
+      { t: 3, kind: 'node_crashed', node: 1 },
+      { t: 4, kind: 'node_restarted', node: 1 },
+      { t: 5, kind: 'snapshot_installed', node: 2, index: 200, term: 2 },
+    )
+    expect(snapshotAt(parsed, 2).nodes[0]).toMatchObject({ applied: 130, snapshot: 100 })
+    // A restarted node starts from its snapshot, not from nothing.
+    expect(snapshotAt(parsed, 4).nodes[0]).toMatchObject({ up: true, applied: 100, snapshot: 100 })
+    expect(snapshotAt(parsed, 5).nodes[1]).toMatchObject({ applied: 200, snapshot: 200 })
   })
 
   it('replays cluster events, which have no node, without touching the nodes', () => {

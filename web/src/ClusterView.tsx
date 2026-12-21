@@ -72,6 +72,7 @@ export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: bo
             {roles && node.up && (
               <text x={x} y={y + NODE_RADIUS + 38} className="node-label applied">
                 applied {node.applied}
+                {node.snapshot > 0 && ` · snapshot ${node.snapshot}`}
               </text>
             )}
           </g>
