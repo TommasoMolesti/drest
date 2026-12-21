@@ -5,7 +5,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use drest_core::{Command, Context, Error, Message, Node, NodeId, RequestId, Response, TimerId};
+use drest_core::{
+    Command, Context, Error, Message, Node, NodeId, RequestId, Response, Session, TimerId,
+};
 use drest_sim::{Config, run, run_naive};
 
 #[test]
@@ -44,7 +46,9 @@ fn the_trace_follows_the_settings() {
     let mut lines = trace.lines();
     assert_eq!(
         lines.next(),
-        Some(r#"{"format":"drest-trace","version":1,"nodes":[1,2,3,4],"seed":5}"#)
+        Some(
+            r#"{"format":"drest-trace","version":2,"nodes":[1,2,3,4],"seed":5,"protocol":"naive"}"#
+        )
     );
     let mut last = 0;
     for line in lines {
@@ -85,7 +89,13 @@ impl Node for Forgetful {
 
     fn on_timer<C: Context<Never>>(&mut self, _ctx: &mut C, _timer: TimerId) {}
 
-    fn on_request<C: Context<Never>>(&mut self, ctx: &mut C, request: RequestId, command: Command) {
+    fn on_request<C: Context<Never>>(
+        &mut self,
+        ctx: &mut C,
+        request: RequestId,
+        _session: Session,
+        command: Command,
+    ) {
         let response: Result<Response, Error> = Ok(match command {
             Command::Put { key, value } => {
                 self.puts += 1;
@@ -147,7 +157,13 @@ impl Node for Slow {
         ctx.respond(request, Ok(response));
     }
 
-    fn on_request<C: Context<Never>>(&mut self, ctx: &mut C, request: RequestId, command: Command) {
+    fn on_request<C: Context<Never>>(
+        &mut self,
+        ctx: &mut C,
+        request: RequestId,
+        _session: Session,
+        command: Command,
+    ) {
         let mut data = self.data.borrow_mut();
         let response = match command {
             Command::Put { key, value } => {
@@ -225,6 +241,7 @@ impl Node for Twice {
         &mut self,
         ctx: &mut C,
         request: RequestId,
+        _session: Session,
         _command: Command,
     ) {
         ctx.respond(request, Ok(Response::Ok));
@@ -271,6 +288,7 @@ impl Node for Relay {
         &mut self,
         ctx: &mut C,
         request: RequestId,
+        _session: Session,
         _command: Command,
     ) {
         let next = ctx.id() % ctx.nodes().len() as u64 + 1;

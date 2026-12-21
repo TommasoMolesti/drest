@@ -3,6 +3,8 @@ use std::fmt;
 use drest_storage::StorageError;
 use serde::{Deserialize, Serialize};
 
+use crate::NodeId;
+
 /// Longest key accepted, in bytes.
 pub const MAX_KEY_LEN: usize = 1024;
 
@@ -68,6 +70,9 @@ pub enum Error {
     ValueTooLarge { len: usize },
     /// The storage engine failed.
     Storage(StorageError),
+    /// The node is not the leader and did not apply the command. `leader`
+    /// is the node it believes is the leader, if it knows one.
+    NotLeader { leader: Option<NodeId> },
 }
 
 impl fmt::Display for Error {
@@ -81,6 +86,12 @@ impl fmt::Display for Error {
                 write!(f, "value is {len} bytes, the limit is {MAX_VALUE_LEN}")
             }
             Error::Storage(error) => error.fmt(f),
+            Error::NotLeader {
+                leader: Some(leader),
+            } => {
+                write!(f, "not the leader; the leader is node {leader}")
+            }
+            Error::NotLeader { leader: None } => write!(f, "not the leader; no leader known"),
         }
     }
 }

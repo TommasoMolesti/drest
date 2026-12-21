@@ -184,9 +184,14 @@ export function describe(event: TraceEvent): string {
     case 'role_changed':
       return `node ${event.node} is ${event.role} in term ${event.term}`
     case 'client_request':
-      return `client → ${event.node}: ${event.op} ${event.key}${event.value === undefined ? '' : ` = ${event.value}`}`
+      return `client ${event.client} → ${event.node}: ${event.op} ${event.key}${event.value === undefined ? '' : ` = ${event.value}`}`
     case 'client_response':
+      if (event.leader !== undefined) {
+        return `${event.node} → client: not leader, try ${event.leader}`
+      }
       return `${event.node} → client: ${event.ok ? 'ok' : 'error'}${event.value == null ? '' : ` ${event.value}`}`
+    case 'entry_applied':
+      return `node ${event.node} applied entry ${event.index} (term ${event.term})`
     case 'network_partitioned':
       return `network split: ${event.groups.map((group) => `{${group.join(', ')}}`).join(' | ')}`
     case 'network_healed':

@@ -11,5 +11,7 @@ mod node;
 mod state_machine;
 
 pub use command::{Command, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Response};
-pub use node::{Context, Message, Node, NodeId, RequestId, TimerId};
+pub use node::{
+    Applied, ClientId, Context, Message, Node, NodeId, RequestId, Role, Session, TimerId,
+};
 pub use state_machine::StateMachine;

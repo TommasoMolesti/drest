@@ -1,6 +1,6 @@
 //! Naive replication: **wrong on purpose**, to show that the simulator finds
-//! bugs. Do not use it as an example of how to replicate data; Raft
-//! replaces it in milestone 4.
+//! bugs. Do not use it as an example of how to replicate data. Raft
+//! replaces it in milestone 4; it stays as a demo of a broken protocol.
 //!
 //! A node applies each client request to its own storage, answers the
 //! client, and only then copies the write to the other nodes, once, with no
@@ -8,8 +8,14 @@
 //! after it confirmed a write, the other nodes never get that write, and a
 //! client that moves to another node can read a value older than the one it
 //! was told was stored: a lost write.
+//!
+//! It has no log, so it reports no role and no applied entry: the checks
+//! that need them have nothing to look at, and the lost write stays the bug
+//! the simulator finds.
 
-use drest_core::{Command, Context, Message, Node, NodeId, RequestId, StateMachine, TimerId};
+use drest_core::{
+    Command, Context, Message, Node, NodeId, RequestId, Session, StateMachine, TimerId,
+};
 use drest_storage::{Disk, LsmStorage, StorageError};
 
 /// The only message: a write to apply.
@@ -59,8 +65,10 @@ impl<D: Disk> Node for NaiveNode<D> {
         &mut self,
         ctx: &mut C,
         request: RequestId,
+        _session: Session,
         command: Command,
     ) {
+        // Sessions are ignored: a retry is applied again, one more bug.
         let write = !matches!(command, Command::Get { .. });
         let result = self.machine.apply(command.clone());
         let applied = result.is_ok();

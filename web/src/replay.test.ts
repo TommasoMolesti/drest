@@ -13,7 +13,7 @@ import { parseTrace, TraceError } from './trace'
 import electionTrace from '../public/traces/election.jsonl?raw'
 import simulatorTrace from '../../crates/drest-sim/tests/reference/seed-42.jsonl?raw'
 
-const HEADER = '{"format":"drest-trace","version":1,"nodes":[1,2],"seed":null}'
+const HEADER = '{"format":"drest-trace","version":2,"nodes":[1,2],"seed":null,"protocol":"raft"}'
 
 function trace(...events: object[]) {
   return parseTrace([HEADER, ...events.map((event) => JSON.stringify(event))].join('\n'))
@@ -115,6 +115,23 @@ describe('snapshotAt', () => {
     ])
   })
 
+  it('describes client sessions, leader hints and applied entries', () => {
+    const parsed = trace(
+      { t: 1, kind: 'client_request', node: 1, id: 4, client: 2, seq: 7, op: 'put', key: 'x', value: '1' },
+      { t: 2, kind: 'client_response', node: 1, id: 4, ok: false, leader: 3 },
+      { t: 3, kind: 'client_response', node: 2, id: 5, ok: false },
+      { t: 4, kind: 'client_response', node: 3, id: 6, ok: true, value: '1' },
+      { t: 5, kind: 'entry_applied', node: 3, index: 9, term: 2 },
+    )
+    expect(parsed.events.map(describeEvent)).toEqual([
+      'client 2 → 1: put x = 1',
+      '1 → client: not leader, try 3',
+      '2 → client: error',
+      '3 → client: ok 1',
+      'node 3 applied entry 9 (term 2)',
+    ])
+  })
+
   it('knows which nodes the network separates, until it heals', () => {
     const parsed = trace(
       { t: 1, kind: 'network_partitioned', groups: [[1], [2]] },
@@ -171,7 +188,13 @@ describe('reference trace of the simulator, seed 42', () => {
   const parsed = parseTrace(simulatorTrace)
 
   it('is read, every event described', () => {
-    expect(parsed.header).toEqual({ format: 'drest-trace', version: 1, nodes: [1, 2, 3], seed: 42 })
+    expect(parsed.header).toEqual({
+      format: 'drest-trace',
+      version: 2,
+      nodes: [1, 2, 3],
+      seed: 42,
+      protocol: 'naive',
+    })
     expect(parsed.events.every((event) => describeEvent(event) !== 'unknown event')).toBe(true)
   })
 

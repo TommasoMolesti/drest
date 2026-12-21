@@ -18,6 +18,61 @@ pub type RequestId = u64;
 /// Identifies a timer, chosen by the node that sets it.
 pub type TimerId = u64;
 
+/// Identifies a client. Ids start at 1.
+pub type ClientId = u64;
+
+/// Which operation of which client a request carries.
+///
+/// A client numbers its operations 1, 2, 3, … and sends every retry of an
+/// operation, to the same node or to another one, with the same number. A
+/// protocol uses this to apply each operation at most once, however many
+/// times it arrives (client sessions, section 6.3 of Ongaro's thesis).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Session {
+    /// The client that sent the request.
+    pub client: ClientId,
+    /// The operation's number among that client's operations.
+    pub seq: u64,
+}
+
+/// The role of a node in a protocol with a leader, such as Raft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Follows a leader.
+    Follower,
+    /// Asks the others to elect it.
+    Candidate,
+    /// Receives the clients' operations and replicates them.
+    Leader,
+}
+
+impl Role {
+    /// The role's name, as traces write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Follower => "follower",
+            Role::Candidate => "candidate",
+            Role::Leader => "leader",
+        }
+    }
+}
+
+/// A log entry a node applied, as it reports it with [`Context::applied`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// The entry's position in the log, from 1.
+    pub index: u64,
+    /// The term in which a leader created the entry.
+    pub term: u64,
+    /// The client operation the entry holds, or `None` for an entry with no
+    /// operation, such as the empty entry a new Raft leader appends.
+    pub operation: Option<(Session, Command)>,
+    /// Whether the operation took effect. `false` when it repeats an
+    /// operation the node had already applied, which is answered from the
+    /// session's remembered result instead.
+    pub effective: bool,
+}
+
 /// A message nodes exchange.
 pub trait Message: Clone + Debug {
     /// A short name for the kind of message, such as `"Replicate"`, shown in
@@ -49,6 +104,17 @@ pub trait Context<M: Message> {
 
     /// A random number. In the simulator it comes from the run's seed.
     fn random(&mut self) -> u64;
+
+    /// Reports that this node now has `role` in `term`. A protocol with a
+    /// leader calls it on every change of role or term, so that the
+    /// simulator can check that each term has at most one leader.
+    fn role_changed(&mut self, role: Role, term: u64);
+
+    /// Reports that this node applied a log entry. A protocol with a log
+    /// calls it for every entry it applies, in order, so that the simulator
+    /// can check that all nodes apply the same entries and each operation
+    /// at most once.
+    fn applied(&mut self, entry: Applied);
 }
 
 /// Protocol code: a state machine driven by events.
@@ -74,12 +140,15 @@ pub trait Node {
     /// A timer set with [`Context::set_timer`] fires.
     fn on_timer<C: Context<Self::Message>>(&mut self, ctx: &mut C, timer: TimerId);
 
-    /// A client asks for `command`. The node answers with
-    /// [`Context::respond`], now or later, or never if it cannot.
+    /// A client asks for `command`, as operation `session`. The node
+    /// answers with [`Context::respond`], now or later, or never if it
+    /// cannot. A node that is not the leader may answer
+    /// [`Error::NotLeader`] at once.
     fn on_request<C: Context<Self::Message>>(
         &mut self,
         ctx: &mut C,
         request: RequestId,
+        session: Session,
         command: Command,
     );
 }

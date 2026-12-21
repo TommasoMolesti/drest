@@ -1,6 +1,6 @@
-// Types and parser for the Drest trace format, version 1 (docs/trace-format.md).
+// Types and parser for the Drest trace format, version 2 (docs/trace-format.md).
 
-export const SUPPORTED_VERSION = 1
+export const SUPPORTED_VERSION = 2
 
 export type NodeId = number
 export type Role = 'follower' | 'candidate' | 'leader'
@@ -10,6 +10,8 @@ export interface TraceHeader {
   version: number
   nodes: NodeId[]
   seed: number | null
+  /** The replication protocol, such as `"raft"` or `"naive"`. */
+  protocol: string
 }
 
 interface BaseEvent {
@@ -32,6 +34,8 @@ export type TraceEvent =
   | (BaseEvent & {
       kind: 'client_request'
       id: number
+      client: number
+      seq: number
       op: 'put' | 'get' | 'delete'
       key: string
       value?: string
@@ -41,7 +45,10 @@ export type TraceEvent =
       id: number
       ok: boolean
       value?: string | null
+      /** The leader `node` names when it answers that it is not the leader. */
+      leader?: NodeId
     })
+  | (BaseEvent & { kind: 'entry_applied'; index: number; term: number })
   | (ClusterEvent & { kind: 'network_partitioned'; groups: NodeId[][] })
   | (ClusterEvent & { kind: 'network_healed' })
   | (ClusterEvent & { kind: 'violation'; description: string })

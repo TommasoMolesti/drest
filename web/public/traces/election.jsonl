@@ -1,4 +1,4 @@
-{"format":"drest-trace","version":1,"nodes":[1,2,3],"seed":null}
+{"format":"drest-trace","version":2,"nodes":[1,2,3],"seed":null,"protocol":"raft"}
 {"t":0,"kind":"node_started","node":1}
 {"t":0,"kind":"node_started","node":2}
 {"t":0,"kind":"node_started","node":3}
@@ -22,7 +22,7 @@
 {"t":188,"kind":"message_sent","node":3,"id":8,"to":1,"type":"AppendEntriesOk"}
 {"t":198,"kind":"message_delivered","node":1,"id":7}
 {"t":200,"kind":"message_delivered","node":1,"id":8}
-{"t":220,"kind":"client_request","node":1,"id":1,"op":"put","key":"x","value":"1"}
+{"t":220,"kind":"client_request","node":1,"id":1,"client":1,"seq":1,"op":"put","key":"x","value":"1"}
 {"t":220,"kind":"message_sent","node":1,"id":9,"to":2,"type":"AppendEntries"}
 {"t":220,"kind":"message_sent","node":1,"id":10,"to":3,"type":"AppendEntries"}
 {"t":232,"kind":"message_delivered","node":2,"id":9}

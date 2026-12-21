@@ -2,18 +2,50 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use drest_core::{Command, Context, Error, Message, Node, NodeId, RequestId, Response, TimerId};
+use drest_core::{
+    Applied, ClientId, Command, Context, Error, Message, Node, NodeId, RequestId, Response, Role,
+    Session, TimerId,
+};
 
+use crate::checks::Safety;
 use crate::disk::SimDisk;
 use crate::history::{History, Stamp, Violation};
 use crate::rng::{MAX_SEED, Rng};
 use crate::trace::{Event, TraceWriter};
+
+/// The replication protocol the nodes of a run use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// Naive replication, wrong on purpose ([`crate::naive`]).
+    Naive,
+}
+
+impl Protocol {
+    /// Every protocol, in the order the command line lists them.
+    pub const ALL: [Protocol; 1] = [Protocol::Naive];
+
+    /// The protocol's name, as traces and the command line write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::Naive => "naive",
+        }
+    }
+
+    /// The protocol called `name`, if there is one.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
 
 /// The settings of a run. Every field has a default; see [`Config::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Decides every random choice of the run.
     pub seed: u64,
+    /// The protocol the nodes use. [`crate::simulate`] creates nodes of
+    /// this protocol; [`run`] takes them from its factory, and only writes
+    /// this name in the trace.
+    pub protocol: Protocol,
     /// Number of nodes, with ids from 1 to `nodes`.
     pub nodes: u64,
     /// The run stops after this many simulated milliseconds.
@@ -30,6 +62,7 @@ pub struct Config {
     /// millionths.
     pub drop_per_million: u64,
     /// How long a client waits for an answer before it tries the next node.
+    /// A client told that a node is not the leader tries again at once.
     /// Must be longer than `2 * max_delay`; see [`Config::validate`].
     pub client_timeout: u64,
     /// Shortest pause of a client between two operations.
@@ -70,6 +103,7 @@ impl Config {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
+            protocol: Protocol::Naive,
             nodes: 3,
             duration: 10_000,
             clients: 3,
@@ -166,7 +200,8 @@ pub struct Stats {
 pub struct Report {
     /// The seed of the run.
     pub seed: u64,
-    /// What the checker found, in order.
+    /// What the checks found, in order: lost writes, two leaders in a
+    /// term, different entries at one index, operations applied twice.
     pub violations: Vec<Violation>,
     /// The trace, if [`Config::trace`] was set.
     pub trace: Option<String>,
@@ -225,6 +260,7 @@ enum Step<M> {
     RequestArrives {
         request: RequestId,
         node: NodeId,
+        session: Session,
         command: Command,
         incarnation: u64,
     },
@@ -247,12 +283,14 @@ struct Slot<N> {
     disk: SimDisk,
 }
 
-#[derive(Default)]
 struct Client {
+    id: ClientId,
     /// The operation in progress, as an index into the history.
     operation: Option<usize>,
-    /// How many requests the operation has sent so far.
-    attempts: u64,
+    /// The number of the operation in progress, or of the last one.
+    seq: u64,
+    /// The node the operation was last sent to, if it was sent yet.
+    last_node: Option<NodeId>,
     /// The request the client is waiting for.
     waiting_for: Option<RequestId>,
 }
@@ -262,6 +300,8 @@ enum Action<M> {
     Send(NodeId, M),
     SetTimer(u64, TimerId),
     Respond(RequestId, Result<Response, Error>),
+    RoleChanged(Role, u64),
+    Applied(Applied),
 }
 
 struct Ctx<'a, M> {
@@ -300,6 +340,14 @@ impl<M: Message> Context<M> for Ctx<'_, M> {
     fn random(&mut self) -> u64 {
         self.rng.next_u64()
     }
+
+    fn role_changed(&mut self, role: Role, term: u64) {
+        self.actions.push(Action::RoleChanged(role, term));
+    }
+
+    fn applied(&mut self, entry: Applied) {
+        self.actions.push(Action::Applied(entry));
+    }
 }
 
 struct Simulation<N: Node, F> {
@@ -323,6 +371,9 @@ struct Simulation<N: Node, F> {
     next_request: u64,
     next_value: u64,
     history: History,
+    safety: Safety,
+    /// Every violation found so far, from all checks, in order.
+    violations: Vec<Violation>,
     stats: Stats,
     trace: Option<TraceWriter>,
     /// While the network is split, one side of it; the other side is every
@@ -339,7 +390,7 @@ where
         let node_ids: Vec<NodeId> = (1..=config.nodes).collect();
         let trace = config
             .trace
-            .then(|| TraceWriter::new(&node_ids, config.seed));
+            .then(|| TraceWriter::new(&node_ids, config.seed, config.protocol.name()));
         Self {
             rng: Rng::new(config.seed),
             now: 0,
@@ -355,12 +406,22 @@ where
                 })
                 .collect(),
             node_ids,
-            clients: (0..config.clients).map(|_| Client::default()).collect(),
+            clients: (1..=config.clients)
+                .map(|id| Client {
+                    id,
+                    operation: None,
+                    seq: 0,
+                    last_node: None,
+                    waiting_for: None,
+                })
+                .collect(),
             requests: BTreeMap::new(),
             next_message: 1,
             next_request: 1,
             next_value: 1,
             history: History::new(),
+            safety: Safety::new(),
+            violations: Vec::new(),
             stats: Stats::default(),
             trace,
             partition: None,
@@ -401,7 +462,7 @@ where
 
         Report {
             seed: self.config.seed,
-            violations: self.history.violations().to_vec(),
+            violations: self.violations,
             trace: self.trace.map(TraceWriter::into_text),
             stats: self.stats,
             history: self.history,
@@ -417,6 +478,7 @@ where
                 slot.node = Some(created);
                 slot.incarnation += 1;
                 if restart {
+                    self.safety.restarted(node);
                     self.stats.restarts += 1;
                     self.record(Event::NodeRestarted { node });
                 } else {
@@ -469,20 +531,23 @@ where
             Step::ClientNext { client } => {
                 let command = self.next_command();
                 let at = self.stamp();
-                let operation = self.history.invoke(client as u64, command, at);
+                let id = self.clients[client].id;
+                let operation = self.history.invoke(id, command, at);
                 let state = &mut self.clients[client];
                 state.operation = Some(operation);
-                state.attempts = 0;
-                self.send_request(client);
+                state.seq += 1;
+                state.last_node = None;
+                self.send_request(client, None);
             }
             Step::RequestArrives {
                 request,
                 node,
+                session,
                 command,
                 incarnation,
             } => {
                 if self.alive(node, incarnation) {
-                    self.with_node(node, |n, ctx| n.on_request(ctx, request, command));
+                    self.with_node(node, |n, ctx| n.on_request(ctx, request, session, command));
                 }
             }
             Step::ResponseArrives {
@@ -495,6 +560,12 @@ where
                 if state.waiting_for != Some(request) {
                     return; // The client gave up on this request already.
                 }
+                if let Err(Error::NotLeader { leader }) = result {
+                    // Not an answer to the operation: try the leader named,
+                    // or the next node, now.
+                    self.send_request(client, leader);
+                    return;
+                }
                 let operation = state
                     .operation
                     .take()
@@ -503,28 +574,34 @@ where
                 self.stats.operations_completed += 1;
                 let at = self.stamp();
                 if let Some(violation) = self.history.complete(operation, at, node, result) {
-                    self.record(Event::Violation {
-                        description: violation.description,
-                    });
+                    self.report(violation);
                 }
                 let pause = self.think();
                 self.schedule(self.now + pause, Step::ClientNext { client });
             }
             Step::ClientTimeout { client, request } => {
                 if self.clients[client].waiting_for == Some(request) {
-                    self.send_request(client);
+                    self.send_request(client, None);
                 }
             }
         }
     }
 
-    /// Sends the client's operation to the next node in turn: node 1 first,
-    /// then node 2 after a timeout, and so on, around the cluster.
-    fn send_request(&mut self, client: usize) {
+    /// Sends the client's operation to node `to`, or else to the next node
+    /// in turn: node 1 first, then node 2, and so on, around the cluster.
+    fn send_request(&mut self, client: usize, to: Option<NodeId>) {
         let state = &mut self.clients[client];
         let operation = state.operation.expect("only a busy client sends requests");
-        let node = self.node_ids[(state.attempts % self.node_ids.len() as u64) as usize];
-        state.attempts += 1;
+        let node = to.unwrap_or_else(|| match state.last_node {
+            None => self.node_ids[0],
+            // Ids run from 1 to the number of nodes.
+            Some(last) => self.node_ids[last as usize % self.node_ids.len()],
+        });
+        state.last_node = Some(node);
+        let session = Session {
+            client: state.id,
+            seq: state.seq,
+        };
         let request = self.next_request;
         self.next_request += 1;
         state.waiting_for = Some(request);
@@ -540,6 +617,8 @@ where
         self.record(Event::ClientRequest {
             node,
             id: request,
+            client: session.client,
+            seq: session.seq,
             op,
             key: text(key),
             value,
@@ -551,6 +630,7 @@ where
             Step::RequestArrives {
                 request,
                 node,
+                session,
                 command,
                 incarnation,
             },
@@ -641,11 +721,22 @@ where
                     Ok(Response::Value(value)) => Some(value.as_deref().map(text)),
                     _ => None,
                 };
+                let leader = match &result {
+                    Err(Error::NotLeader { leader }) => *leader,
+                    _ => None,
+                };
+                if let Some(leader) = leader {
+                    assert!(
+                        self.node_ids.contains(&leader),
+                        "node {from} named unknown node {leader} as the leader"
+                    );
+                }
                 self.record(Event::ClientResponse {
                     node: from,
                     id: request,
                     ok: result.is_ok(),
                     value,
+                    leader,
                 });
                 let delay = self.delay();
                 self.schedule(
@@ -658,7 +749,35 @@ where
                     },
                 );
             }
+            Action::RoleChanged(role, term) => {
+                self.record(Event::RoleChanged {
+                    node: from,
+                    role: role.name(),
+                    term,
+                });
+                if let Some(violation) = self.safety.role_changed(self.now, from, role, term) {
+                    self.report(violation);
+                }
+            }
+            Action::Applied(entry) => {
+                self.record(Event::EntryApplied {
+                    node: from,
+                    index: entry.index,
+                    term: entry.term,
+                });
+                if let Some(violation) = self.safety.applied(self.now, from, &entry) {
+                    self.report(violation);
+                }
+            }
         }
+    }
+
+    /// Keeps `violation` and records it in the trace.
+    fn report(&mut self, violation: Violation) {
+        self.record(Event::Violation {
+            description: violation.description.clone(),
+        });
+        self.violations.push(violation);
     }
 
     /// Crashes a random node that is up, as a process death or a power

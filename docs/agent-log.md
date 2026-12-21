@@ -13,6 +13,14 @@ Each entry:
 - **Rule changed:** what changed in AGENTS.md, review.md or the oracles, if anything
 ```
 
+
+## 2026-12-21: restart rule of a safety check not tested through a run
+
+- **What went wrong:** in #25 the author agent added the "at most once" check, which forgets a node's applied operations when it restarts, because a restarted node rebuilds its state machine by applying its log again. Only the checker's own unit test covered the rule; the simulator's call to it on restart had no test, and deleting it left the whole suite green. With Raft in part 2, every restart would then have raised a false "operation applied twice".
+- **How it was caught:** review of #25 by the reviewer agent, which deleted the call and saw no test fail.
+- **Fix:** #25 adds a whole-run test with faults in which every node applies its first log entry again at each start; with the call removed, it fails.
+- **Rule changed:** none. Lesson: a rule of a checker that depends on simulator events (restarts, crashes) needs a whole-run test, not only a unit test.
+
 ## 2026-12-14: acknowledged writes lost after a process death
 
 - **What went wrong:** in #12 the author agent synced the directory only when `open` created the log, and synced the log only when `open` cut off a torn tail. A process that died at the wrong moment left either a log whose name was not durable, or an unacknowledged write sitting in the operating system's cache. The next `open` acknowledged or served those writes, and a later power failure could erase them.

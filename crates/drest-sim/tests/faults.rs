@@ -4,7 +4,7 @@
 //!
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
-use drest_core::{Command, Context, Message, Node, NodeId, RequestId, TimerId};
+use drest_core::{Command, Context, Message, Node, NodeId, RequestId, Session, TimerId};
 use drest_sim::{Config, Stats, run, run_naive};
 
 const SEEDS: std::ops::Range<u64> = 0..1000;
@@ -138,7 +138,14 @@ impl Node for Alarm {
         self.fired = true;
     }
 
-    fn on_request<C: Context<Nothing>>(&mut self, _ctx: &mut C, _r: RequestId, _c: Command) {}
+    fn on_request<C: Context<Nothing>>(
+        &mut self,
+        _ctx: &mut C,
+        _r: RequestId,
+        _s: Session,
+        _c: Command,
+    ) {
+    }
 }
 
 #[test]
@@ -191,7 +198,14 @@ impl Node for Scribbler {
 
     fn on_timer<C: Context<Nothing>>(&mut self, _ctx: &mut C, _timer: TimerId) {}
 
-    fn on_request<C: Context<Nothing>>(&mut self, _ctx: &mut C, _r: RequestId, _c: Command) {}
+    fn on_request<C: Context<Nothing>>(
+        &mut self,
+        _ctx: &mut C,
+        _r: RequestId,
+        _s: Session,
+        _c: Command,
+    ) {
+    }
 }
 
 /// Runs scribblers and returns the file lengths every start saw.
@@ -333,7 +347,14 @@ impl Node for Pinger {
         ctx.set_timer(1, 0);
     }
 
-    fn on_request<C: Context<Ping>>(&mut self, _ctx: &mut C, _r: RequestId, _c: Command) {}
+    fn on_request<C: Context<Ping>>(
+        &mut self,
+        _ctx: &mut C,
+        _r: RequestId,
+        _s: Session,
+        _c: Command,
+    ) {
+    }
 }
 
 #[test]
@@ -365,7 +386,13 @@ impl Node for Echo {
 
     fn on_timer<C: Context<Nothing>>(&mut self, _ctx: &mut C, _timer: TimerId) {}
 
-    fn on_request<C: Context<Nothing>>(&mut self, ctx: &mut C, request: RequestId, _c: Command) {
+    fn on_request<C: Context<Nothing>>(
+        &mut self,
+        ctx: &mut C,
+        request: RequestId,
+        _s: Session,
+        _c: Command,
+    ) {
         ctx.respond(request, Ok(drest_core::Response::Ok));
     }
 }
