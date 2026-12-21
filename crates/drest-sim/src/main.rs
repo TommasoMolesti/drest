@@ -1,18 +1,20 @@
 use std::ops::Range;
 use std::process::ExitCode;
 
-use drest_sim::{Config, MAX_SEED, Report, run_naive};
+use drest_sim::{Config, MAX_SEED, Protocol, Report, simulate};
 
 const USAGE: &str = "\
 Usage: drest-sim --seed <n> [--trace <file>] [options]
        drest-sim --seeds <from>..<to> [options]
 
-Runs the naive replication protocol, which is wrong on purpose, in the
-deterministic simulator. The same seed always gives the same run.
+Runs a replication protocol in the deterministic simulator. The same seed
+always gives the same run.
 
   --seed <n>           run one seed and print what happened
   --trace <file>       with --seed, write the trace to <file> (JSON Lines)
   --seeds <a>..<b>     run seeds a to b - 1 and print those with a violation
+  --protocol <name>    the protocol: naive, which is wrong on purpose
+                       (default naive; raft arrives with milestone 4)
   --nodes <n>          number of nodes (default 3)
   --duration <ms>      simulated milliseconds per run (default 10000)
   --no-faults          no crashes, partitions or lost messages
@@ -23,6 +25,7 @@ struct Options {
     seeds: Range<u64>,
     single: bool,
     trace: Option<String>,
+    protocol: Protocol,
     nodes: u64,
     duration: Option<u64>,
     faults: bool,
@@ -45,6 +48,7 @@ fn main() -> ExitCode {
     let mut found = 0u64;
     for seed in options.seeds.clone() {
         let mut config = Config::new(seed);
+        config.protocol = options.protocol;
         config.nodes = options.nodes;
         if let Some(duration) = options.duration {
             config.duration = duration;
@@ -58,7 +62,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
 
-        let report = run_naive(&config);
+        let report = simulate(&config);
         if !report.violations.is_empty() {
             found += 1;
         }
@@ -114,6 +118,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         seeds: 0..0,
         single: false,
         trace: None,
+        protocol: Protocol::Naive,
         nodes: 3,
         duration: None,
         faults: true,
@@ -125,6 +130,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--seed" => seed = Some(number(value()?)?),
             "--seeds" => seeds = Some(range(value()?)?),
             "--trace" => options.trace = Some(value()?.clone()),
+            "--protocol" => {
+                let name = value()?;
+                options.protocol =
+                    Protocol::from_name(name).ok_or_else(|| format!("unknown protocol {name}"))?;
+            }
             "--nodes" => options.nodes = number(value()?)?,
             "--duration" => options.duration = Some(number(value()?)?),
             "--no-faults" => options.faults = false,
