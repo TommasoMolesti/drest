@@ -128,15 +128,24 @@ fn the_checker_catches_a_store_that_forgets_writes() {
 /// A correct store that answers slowly: every node applies each request at
 /// once to one map shared by the whole cluster, then answers 0 to 299 ms
 /// later, often after the client has given up and moved to the next node.
+/// A retry of an operation already applied gets the first answer again,
+/// so each operation takes effect once.
 struct Slow {
-    data: Rc<RefCell<BTreeMap<Vec<u8>, Vec<u8>>>>,
+    data: Rc<RefCell<Shared>>,
     pending: BTreeMap<TimerId, (RequestId, Response)>,
     next_timer: TimerId,
 }
 
+/// The map, and the answer to each operation already applied.
+#[derive(Default)]
+struct Shared {
+    map: BTreeMap<Vec<u8>, Vec<u8>>,
+    answers: BTreeMap<Session, Response>,
+}
+
 impl Slow {
     fn cluster() -> impl FnMut(NodeId, drest_sim::SimDisk) -> Slow {
-        let data = Rc::new(RefCell::new(BTreeMap::new()));
+        let data = Rc::new(RefCell::new(Shared::default()));
         move |_, _| Slow {
             data: Rc::clone(&data),
             pending: BTreeMap::new(),
@@ -161,18 +170,22 @@ impl Node for Slow {
         &mut self,
         ctx: &mut C,
         request: RequestId,
-        _session: Session,
+        session: Session,
         command: Command,
     ) {
-        let mut data = self.data.borrow_mut();
-        let response = match command {
-            Command::Put { key, value } => {
-                data.insert(key, value);
-                Response::Ok
-            }
-            Command::Get { key } => Response::Value(data.get(&key).cloned()),
-            Command::Delete { key } => Response::Deleted(data.remove(&key).is_some()),
-        };
+        let mut shared = self.data.borrow_mut();
+        let Shared { map, answers } = &mut *shared;
+        let response = answers
+            .entry(session)
+            .or_insert_with(|| match command {
+                Command::Put { key, value } => {
+                    map.insert(key, value);
+                    Response::Ok
+                }
+                Command::Get { key } => Response::Value(map.get(&key).cloned()),
+                Command::Delete { key } => Response::Deleted(map.remove(&key).is_some()),
+            })
+            .clone();
         self.next_timer += 1;
         self.pending.insert(self.next_timer, (request, response));
         let delay = ctx.random() % 300;
