@@ -232,6 +232,9 @@ pub struct Stats {
     pub snapshots_installed: u64,
     /// Node starts and restarts that began from a saved snapshot.
     pub starts_from_snapshot: u64,
+    /// Log entries applied that carry a `get`, counted once per node that
+    /// applies them. Raft reads skip the log, so it stays 0 for Raft.
+    pub gets_applied: u64,
     /// Operations answered after the client had timed out on them at least
     /// once and sent them again.
     pub answered_after_timeout: u64,
@@ -864,6 +867,9 @@ where
                 });
                 if entry.operation.is_some() && !entry.effective {
                     self.stats.duplicates_skipped += 1;
+                }
+                if let Some((_, Command::Get { .. })) = &entry.operation {
+                    self.stats.gets_applied += 1;
                 }
                 if let Some(violation) = self.safety.applied(self.now, from, &entry) {
                     self.report(violation);

@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-21: a read round from before a restart could confirm a new read
+
+- **What went wrong:** in #36 the author agent numbered the leader's rounds of read heartbeats with a counter kept in memory, which starts again from 0 when a node restarts, and let a follower answer a heartbeat of an older term with its own, newer term and the old round. A leader that crashed, restarted and won a later term could take a delayed answer to a round sent before the crash as an answer to its new round of the same number, and serve a stale read. A round that the network lost was also never sent again, so a read could wait until another read came.
+- **How it was caught:** review of #36 by the reviewer agent, with scripted tests. Random runs did not catch it: oracle 1 passed, since it needs a crash and two long delays.
+- **Fix:** #36 makes a follower answer a heartbeat of an older term with round 0, which confirms nothing, and sends the latest round again with every heartbeat while reads wait; scripted tests cover both.
+- **Rule changed:** none. Lesson: a number that identifies a request in memory must be tied to the term, or to something that survives a restart, before an answer to it can count as proof.
+
 ## 2026-12-21: snapshots quietly weakened the applied-at-most-once check
 
 - **What went wrong:** in #35 the author agent added snapshots but left the simulator's at-most-once check (`crates/drest-sim/src/checks.rs`) as it was. On a restart the check forgets what the node applied, which was right while nodes rebuilt their state machine from an empty one. A node that restarts from a snapshot, or installs the leader's, still holds the operations the snapshot covers, but the check no longer knew them, so a node applying one of them again went unreported. The check's code was unchanged, but it caught less, against oracle 7. The same pull request also let a log that starts after index 0 open without its snapshot file, as an empty state machine, instead of failing as corruption.
