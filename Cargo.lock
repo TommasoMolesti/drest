@@ -71,12 +71,20 @@ dependencies = [
 [[package]]
 name = "drest-raft"
 version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "drest-core",
+ "drest-storage",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "drest-sim"
 version = "0.0.0"
 dependencies = [
  "drest-core",
+ "drest-raft",
  "drest-storage",
  "serde",
  "serde_json",

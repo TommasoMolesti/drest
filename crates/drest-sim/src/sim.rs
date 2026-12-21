@@ -16,17 +16,20 @@ use crate::trace::{Event, TraceWriter};
 /// The replication protocol the nodes of a run use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
+    /// Raft ([`drest_raft::RaftNode`]).
+    Raft,
     /// Naive replication, wrong on purpose ([`crate::naive`]).
     Naive,
 }
 
 impl Protocol {
     /// Every protocol, in the order the command line lists them.
-    pub const ALL: [Protocol; 1] = [Protocol::Naive];
+    pub const ALL: [Protocol; 2] = [Protocol::Raft, Protocol::Naive];
 
     /// The protocol's name, as traces and the command line write it.
     pub fn name(self) -> &'static str {
         match self {
+            Protocol::Raft => "raft",
             Protocol::Naive => "naive",
         }
     }
@@ -63,7 +66,8 @@ pub struct Config {
     pub drop_per_million: u64,
     /// How long a client waits for an answer before it tries the next node.
     /// A client told that a node is not the leader tries again at once.
-    /// Must be longer than `2 * max_delay`; see [`Config::validate`].
+    /// With naive replication it must be longer than `2 * max_delay`; see
+    /// [`Config::validate`].
     pub client_timeout: u64,
     /// Shortest pause of a client between two operations.
     pub min_think: u64,
@@ -92,7 +96,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Default settings for `seed`: 3 nodes, 3 clients, 5 keys, 10 simulated
+    /// Default settings for `seed`: Raft on 3 nodes, 3 clients, 5 keys, 10 simulated
     /// seconds, messages taking 1 to 10 ms, 1% of them lost, clients
     /// waiting 100 ms for an answer and pausing 5 to 30 ms between
     /// operations, no trace.
@@ -103,7 +107,7 @@ impl Config {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
-            protocol: Protocol::Naive,
+            protocol: Protocol::Raft,
             nodes: 3,
             duration: 10_000,
             clients: 3,
@@ -158,10 +162,13 @@ impl Config {
         if self.drop_per_million > 1_000_000 || self.power_loss_per_million > 1_000_000 {
             return Err("a probability is above one million per million".into());
         }
-        // A request the client gave up on must reach its node before the
-        // retry is sent, or it could take effect after the operation was
-        // answered, and the checker would rightly call that a lost write.
-        if self.client_timeout <= self.max_delay.saturating_mul(2) {
+        // Naive replication ignores sessions: a request the client gave up
+        // on must reach its node before the retry is sent, or it could take
+        // effect after the operation was answered, and the checker would
+        // rightly call that a lost write. Raft applies each operation once.
+        if self.protocol == Protocol::Naive
+            && self.client_timeout <= self.max_delay.saturating_mul(2)
+        {
             return Err("the client timeout must be longer than two message delays".into());
         }
         Ok(())
@@ -193,6 +200,14 @@ pub struct Stats {
     pub partitions: u64,
     /// Times a split network healed.
     pub heals: u64,
+    /// Crashes and power losses of a node that was the leader at the time,
+    /// as far as its own reports say.
+    pub leader_crashes: u64,
+    /// Partitions that left a leader on the side without a majority.
+    pub leaders_cut_off: u64,
+    /// Operations answered after the client had timed out on them at least
+    /// once and sent them again.
+    pub answered_after_timeout: u64,
 }
 
 /// The outcome of a run.
@@ -291,6 +306,8 @@ struct Client {
     seq: u64,
     /// The node the operation was last sent to, if it was sent yet.
     last_node: Option<NodeId>,
+    /// Whether the client timed out on the operation in progress.
+    timed_out: bool,
     /// The request the client is waiting for.
     waiting_for: Option<RequestId>,
 }
@@ -379,6 +396,8 @@ struct Simulation<N: Node, F> {
     /// While the network is split, one side of it; the other side is every
     /// other node.
     partition: Option<BTreeSet<NodeId>>,
+    /// The nodes that are up and last reported being the leader.
+    leaders: BTreeSet<NodeId>,
 }
 
 impl<N, F> Simulation<N, F>
@@ -412,6 +431,7 @@ where
                     operation: None,
                     seq: 0,
                     last_node: None,
+                    timed_out: false,
                     waiting_for: None,
                 })
                 .collect(),
@@ -425,6 +445,7 @@ where
             stats: Stats::default(),
             trace,
             partition: None,
+            leaders: BTreeSet::new(),
             factory,
             config,
         }
@@ -537,6 +558,7 @@ where
                 state.operation = Some(operation);
                 state.seq += 1;
                 state.last_node = None;
+                state.timed_out = false;
                 self.send_request(client, None);
             }
             Step::RequestArrives {
@@ -572,6 +594,9 @@ where
                     .expect("a waiting client has an operation");
                 state.waiting_for = None;
                 self.stats.operations_completed += 1;
+                if state.timed_out {
+                    self.stats.answered_after_timeout += 1;
+                }
                 let at = self.stamp();
                 if let Some(violation) = self.history.complete(operation, at, node, result) {
                     self.report(violation);
@@ -581,6 +606,7 @@ where
             }
             Step::ClientTimeout { client, request } => {
                 if self.clients[client].waiting_for == Some(request) {
+                    self.clients[client].timed_out = true;
                     self.send_request(client, None);
                 }
             }
@@ -750,6 +776,11 @@ where
                 );
             }
             Action::RoleChanged(role, term) => {
+                if role == Role::Leader {
+                    self.leaders.insert(from);
+                } else {
+                    self.leaders.remove(&from);
+                }
                 self.record(Event::RoleChanged {
                     node: from,
                     role: role.name(),
@@ -798,6 +829,9 @@ where
         let Simulation { slots, rng, .. } = self;
         let slot = &mut slots[index];
         slot.node = None;
+        if self.leaders.remove(&node) {
+            self.stats.leader_crashes += 1;
+        }
         if power_loss {
             // A disk may write part of a pending write before power goes.
             slot.disk
@@ -840,6 +874,17 @@ where
             .copied()
             .filter(|id| !side.contains(id))
             .collect();
+        let majority = self.node_ids.len() / 2 + 1;
+        for leader in &self.leaders {
+            let with_leader = if side.contains(leader) {
+                side.len()
+            } else {
+                other.len()
+            };
+            if with_leader < majority {
+                self.stats.leaders_cut_off += 1;
+            }
+        }
         let groups = vec![side.iter().copied().collect(), other];
         self.partition = Some(side);
         self.stats.partitions += 1;

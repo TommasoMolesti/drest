@@ -7,6 +7,8 @@
 
 use std::fmt::Debug;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Command, Error, Response};
 
 /// Identifies a node in the cluster. Ids start at 1.
@@ -27,7 +29,7 @@ pub type ClientId = u64;
 /// operation, to the same node or to another one, with the same number. A
 /// protocol uses this to apply each operation at most once, however many
 /// times it arrives (client sessions, section 6.3 of Ongaro's thesis).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Session {
     /// The client that sent the request.
     pub client: ClientId,
