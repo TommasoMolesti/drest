@@ -66,6 +66,7 @@ Raft follows the extended paper by Ongaro and Ousterhout, "In Search of an Under
 
 - Naive replication stays in `drest-sim` as a demo of a broken protocol. The simulator, the command line and the visualizer choose the protocol: `raft` by default, or `naive`.
 - It gets the new request fields but keeps its bug: it must still lose writes, so the milestone 3 oracle keeps running against it.
+- It has no log, so it reports no role and no applied entry: the checks below that need them have nothing to look at, and the lost write stays the bug the simulator finds. (Decided by the maintainer on 2026-12-21, in the review of pull request #25.)
 
 ### Simulator checks
 
@@ -73,7 +74,7 @@ Besides the lost-write checker of milestone 3, the simulator checks, while it ru
 
 - **Election safety:** at most one node becomes leader in each term.
 - **State machine safety:** no two nodes apply different commands at the same log index. Each node reports every entry it applies through the context, with its index, term and command.
-- **At most once:** no node applies the same (client id, sequence number) twice.
+- **At most once:** no node applies the same (client id, sequence number) twice while its state machine lives. A node that restarts rebuilds its state machine by applying its log again, so its count starts again. (Added on 2026-12-21, in the review of pull request #25.)
 
 A failed check is a violation, reported like a lost write, with its time and a description.
 
