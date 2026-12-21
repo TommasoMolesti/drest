@@ -20,9 +20,9 @@
 //!
 //! An operation refused as invalid (an empty key, a key or value too
 //! large) took no effect and is left out. One that never got an answer, or
-//! got another error, may have taken effect or not: it has no answer in the list, so the search may place it
-//! at any instant after its call, or never. Its own answer, if any, is not
-//! checked.
+//! got another error, may have taken effect or not: it has no answer in the
+//! list, so the search may place it at any instant after its call, or
+//! never. Its own answer, if any, is not checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
