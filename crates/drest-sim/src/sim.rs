@@ -217,11 +217,15 @@ pub struct Stats {
     pub partitions: u64,
     /// Times a split network healed.
     pub heals: u64,
-    /// Crashes and power losses of a node that was the leader at the time,
-    /// as far as its own reports say.
+    /// Crashes and power losses of the current leader: the running node
+    /// that last reported leading the highest term.
     pub leader_crashes: u64,
-    /// Partitions that left a leader on the side without a majority.
+    /// Partitions that left the current leader on the side without a
+    /// majority.
     pub leaders_cut_off: u64,
+    /// Log entries applied whose operation had been applied already, so
+    /// the client session kept it from taking effect again.
+    pub duplicates_skipped: u64,
     /// Operations answered after the client had timed out on them at least
     /// once and sent them again.
     pub answered_after_timeout: u64,
@@ -413,8 +417,10 @@ struct Simulation<N: Node, F> {
     /// While the network is split, one side of it; the other side is every
     /// other node.
     partition: Option<BTreeSet<NodeId>>,
-    /// The nodes that are up and last reported being the leader.
-    leaders: BTreeSet<NodeId>,
+    /// The nodes that are up and last reported being the leader, with the
+    /// term they lead. A deposed leader stays here until it hears of a newer
+    /// term; the current leader is the one with the highest term.
+    leaders: BTreeMap<NodeId, u64>,
 }
 
 impl<N, F> Simulation<N, F>
@@ -462,7 +468,7 @@ where
             stats: Stats::default(),
             trace,
             partition: None,
-            leaders: BTreeSet::new(),
+            leaders: BTreeMap::new(),
             factory,
             config,
         }
@@ -794,7 +800,7 @@ where
             }
             Action::RoleChanged(role, term) => {
                 if role == Role::Leader {
-                    self.leaders.insert(from);
+                    self.leaders.insert(from, term);
                 } else {
                     self.leaders.remove(&from);
                 }
@@ -813,11 +819,22 @@ where
                     index: entry.index,
                     term: entry.term,
                 });
+                if entry.operation.is_some() && !entry.effective {
+                    self.stats.duplicates_skipped += 1;
+                }
                 if let Some(violation) = self.safety.applied(self.now, from, &entry) {
                     self.report(violation);
                 }
             }
         }
+    }
+
+    /// The node that leads the highest term any running node leads.
+    fn current_leader(&self) -> Option<NodeId> {
+        self.leaders
+            .iter()
+            .max_by_key(|&(node, term)| (*term, *node))
+            .map(|(&node, _)| node)
     }
 
     /// Keeps `violation` and records it in the trace.
@@ -842,13 +859,14 @@ where
         }
         let node = up[self.rng.below(up.len() as u64) as usize];
         let power_loss = self.rng.chance(self.config.power_loss_per_million);
+        if self.current_leader() == Some(node) {
+            self.stats.leader_crashes += 1;
+        }
+        self.leaders.remove(&node);
         let index = self.index(node);
         let Simulation { slots, rng, .. } = self;
         let slot = &mut slots[index];
         slot.node = None;
-        if self.leaders.remove(&node) {
-            self.stats.leader_crashes += 1;
-        }
         if power_loss {
             // A disk may write part of a pending write before power goes.
             slot.disk
@@ -892,8 +910,8 @@ where
             .filter(|id| !side.contains(id))
             .collect();
         let majority = self.node_ids.len() / 2 + 1;
-        for leader in &self.leaders {
-            let with_leader = if side.contains(leader) {
+        if let Some(leader) = self.current_leader() {
+            let with_leader = if side.contains(&leader) {
                 side.len()
             } else {
                 other.len()

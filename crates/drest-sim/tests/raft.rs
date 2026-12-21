@@ -17,6 +17,7 @@ struct Totals {
     stats: Stats,
     operations: u64,
     runs_with_answers_after_timeout: u64,
+    runs_with_duplicates_skipped: u64,
 }
 
 fn run_seeds(configure: impl Fn(u64) -> Config) -> Totals {
@@ -35,6 +36,9 @@ fn run_seeds(configure: impl Fn(u64) -> Config) -> Totals {
         totals.operations += report.history.operations().len() as u64;
         if s.answered_after_timeout > 0 {
             totals.runs_with_answers_after_timeout += 1;
+        }
+        if s.duplicates_skipped > 0 {
+            totals.runs_with_duplicates_skipped += 1;
         }
     }
     totals
@@ -92,6 +96,13 @@ fn retries_shorter_than_a_commit_are_safe() {
         totals.runs_with_answers_after_timeout
     );
     assert!(totals.runs_with_answers_after_timeout >= 100);
+    // The retries reached the log, and sessions kept them from applying
+    // twice.
+    println!(
+        "20 ms timeout: {} runs applied a retried copy that sessions skipped",
+        totals.runs_with_duplicates_skipped
+    );
+    assert!(totals.runs_with_duplicates_skipped >= 100);
 }
 
 /// Oracle 4, without faults: every operation sent at least a second before
