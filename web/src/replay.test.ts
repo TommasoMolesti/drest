@@ -55,8 +55,8 @@ describe('snapshotAt', () => {
   it('starts with every node down, as a follower in term 0', () => {
     const snapshot = snapshotAt(trace(), 0)
     expect(snapshot.nodes).toEqual([
-      { id: 1, up: false, role: 'follower', term: 0 },
-      { id: 2, up: false, role: 'follower', term: 0 },
+      { id: 1, up: false, role: 'follower', term: 0, applied: 0 },
+      { id: 2, up: false, role: 'follower', term: 0, applied: 0 },
     ])
   })
 
@@ -85,15 +85,18 @@ describe('snapshotAt', () => {
     expect(snapshotAt(parsed, NOMINAL_TRIP_MS * 10).messages[0].progress).toBe(0.9)
   })
 
-  it('restarts a crashed leader as a follower that keeps its term', () => {
+  it('restarts a crashed leader as a follower that keeps its term and applies its log again', () => {
     const parsed = trace(
       { t: 0, kind: 'node_started', node: 1 },
       { t: 1, kind: 'role_changed', node: 1, role: 'leader', term: 3 },
+      { t: 1, kind: 'entry_applied', node: 1, index: 4, term: 3 },
       { t: 2, kind: 'node_crashed', node: 1 },
       { t: 3, kind: 'node_restarted', node: 1 },
+      { t: 4, kind: 'entry_applied', node: 1, index: 1, term: 1 },
     )
-    expect(snapshotAt(parsed, 2).nodes[0]).toMatchObject({ up: false, role: 'leader', term: 3 })
-    expect(snapshotAt(parsed, 3).nodes[0]).toEqual({ id: 1, up: true, role: 'follower', term: 3 })
+    expect(snapshotAt(parsed, 2).nodes[0]).toMatchObject({ up: false, role: 'leader', term: 3, applied: 4 })
+    expect(snapshotAt(parsed, 3).nodes[0]).toEqual({ id: 1, up: true, role: 'follower', term: 3, applied: 0 })
+    expect(snapshotAt(parsed, 4).nodes[0].applied).toBe(1)
   })
 
   it('replays cluster events, which have no node, without touching the nodes', () => {

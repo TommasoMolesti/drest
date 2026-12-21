@@ -11,6 +11,8 @@ export interface NodeState {
   up: boolean
   role: Role
   term: number
+  /** Index of the last log entry the node applied, 0 before the first. */
+  applied: number
 }
 
 export interface InFlightMessage {
@@ -54,7 +56,7 @@ export function eventTimes(trace: Trace): number[] {
 
 export function snapshotAt(trace: Trace, time: number): Snapshot {
   const nodes = new Map<NodeId, NodeState>(
-    trace.header.nodes.map((id) => [id, { id, up: false, role: 'follower', term: 0 }]),
+    trace.header.nodes.map((id) => [id, { id, up: false, role: 'follower', term: 0, applied: 0 }]),
   )
   const lives = new Map<number, MessageLife>()
   const past: TraceEvent[] = []
@@ -131,9 +133,11 @@ function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
       node.up = true
       break
     case 'node_restarted':
-      // Only the term survives a crash; every node restarts as a follower.
+      // Only the term and the log survive a crash: every node restarts as
+      // a follower and applies its committed entries again from the start.
       node.up = true
       node.role = 'follower'
+      node.applied = 0
       break
     case 'node_crashed':
       node.up = false
@@ -141,6 +145,9 @@ function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
     case 'role_changed':
       node.role = event.role
       node.term = event.term
+      break
+    case 'entry_applied':
+      node.applied = event.index
       break
     default:
       break
