@@ -20,6 +20,18 @@ const FIRST_SEED = 42
 const SEARCH_BATCH = 20
 /** A search gives up after this many seeds. */
 const SEARCH_LIMIT = 100_000
+/**
+ * A search with Raft stops after this many seeds: Raft is expected to
+ * find no violation in them, and the page says so.
+ */
+const RAFT_SEARCH_LIMIT = 1_000
+
+type Protocol = 'raft' | 'naive'
+const PROTOCOL_NAMES: Record<string, string> = { raft: 'Raft', naive: 'Naive replication' }
+const PROTOCOLS: { value: Protocol; label: string }[] = [
+  { value: 'raft', label: 'Raft' },
+  { value: 'naive', label: 'Naive' },
+]
 
 function App() {
   const [ready, setReady] = useState(false)
@@ -27,6 +39,7 @@ function App() {
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | null>(null)
   const [seedText, setSeedText] = useState(String(FIRST_SEED))
+  const [protocol, setProtocol] = useState<Protocol>('raft')
   const [searching, setSearching] = useState(false)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -42,9 +55,9 @@ function App() {
   }, [])
 
   const runSeed = useCallback(
-    (seed: number) => {
+    (seed: number, protocol: Protocol) => {
       try {
-        show(parseTrace(simulate(seed, NODES, DURATION_MS)))
+        show(parseTrace(simulate(seed, NODES, DURATION_MS, protocol)))
         setSeedText(String(seed))
         setStatus(null)
       } catch (reason) {
@@ -59,7 +72,7 @@ function App() {
     init()
       .then(() => {
         setReady(true)
-        runSeed(FIRST_SEED)
+        runSeed(FIRST_SEED, 'raft')
       })
       .catch((reason: unknown) => setError(`Could not load the simulator: ${message(reason)}`))
   }, [runSeed])
@@ -76,6 +89,7 @@ function App() {
   }
 
   const searchFrom = (start: number) => {
+    const limit = protocol === 'raft' ? RAFT_SEARCH_LIMIT : SEARCH_LIMIT
     setSearching(true)
     setError(null)
     const step = (from: number) => {
@@ -83,7 +97,7 @@ function App() {
       setStatus(`Trying seeds from ${from}…`)
       let found: number | undefined
       try {
-        found = findBug(from, SEARCH_BATCH)
+        found = findBug(from, Math.min(SEARCH_BATCH, start + limit - from), protocol)
       } catch (reason) {
         setSearching(false)
         setError(message(reason))
@@ -91,12 +105,16 @@ function App() {
       }
       if (found !== undefined) {
         setSearching(false)
-        runSeed(found)
-        setStatus(`Seed ${found} loses a write: the first one from ${start}.`)
-      } else if (from + SEARCH_BATCH - start >= SEARCH_LIMIT || from + SEARCH_BATCH > maxSeed()) {
-        const last = Math.min(from + SEARCH_BATCH - 1, maxSeed())
+        runSeed(found, protocol)
+        setStatus(`Seed ${found} breaks a check: the first one from ${start}.`)
+      } else if (from + SEARCH_BATCH - start >= limit || from + SEARCH_BATCH > maxSeed()) {
+        const last = Math.min(start + limit - 1, from + SEARCH_BATCH - 1, maxSeed())
         setSearching(false)
-        setStatus(`No lost write in seeds ${start} to ${last}.`)
+        setStatus(
+          protocol === 'raft'
+            ? `No violation in seeds ${start} to ${last}, as expected: Raft keeps every write. Switch to Naive to see a bug.`
+            : `No violation in seeds ${start} to ${last}.`,
+        )
       } else {
         // Let the page repaint between batches.
         pendingSearch.current = window.setTimeout(() => step(from + SEARCH_BATCH), 0)
@@ -170,9 +188,10 @@ function App() {
       <header>
         <h1>Drest visualizer</h1>
         <p>
-          The deterministic simulator runs in your browser, compiled to WebAssembly. Nodes run a
-          replication protocol that is <strong>wrong on purpose</strong>: pick a seed, or let the
-          simulator find one that loses a write.
+          The deterministic simulator runs in your browser, compiled to WebAssembly, and breaks the
+          cluster with crashes, power losses and network splits. Nodes run <strong>Raft</strong>,
+          which should survive all of it, or <strong>Naive</strong> replication, which is wrong on
+          purpose: pick a seed, or let the simulator look for one that breaks a check.
         </p>
       </header>
 
@@ -181,7 +200,7 @@ function App() {
         onSubmit={(event) => {
           event.preventDefault()
           if (seed !== null) {
-            runSeed(seed)
+            runSeed(seed, protocol)
           }
         }}
       >
@@ -195,6 +214,24 @@ function App() {
             aria-invalid={seed === null}
             size={12}
           />
+        </label>
+        <label>
+          Protocol{' '}
+          <select
+            value={protocol}
+            disabled={searching}
+            onChange={(event) => {
+              const next = event.target.value as Protocol
+              setProtocol(next)
+              if (ready && seed !== null) {
+                runSeed(seed, next)
+              }
+            }}
+          >
+            {PROTOCOLS.map(({ value, label }) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
         </label>
         <button type="submit" disabled={!ready || searching || seed === null}>
           Run
@@ -235,7 +272,7 @@ function App() {
       {trace && snapshot && (
         <>
           <p className="summary">
-            {trace.header.nodes.length} nodes, {trace.events.length} events
+            {PROTOCOL_NAMES[trace.header.protocol] ?? trace.header.protocol}, {trace.header.nodes.length} nodes, {trace.events.length} events
             {trace.header.seed === null ? ', hand-written trace' : `, seed ${trace.header.seed}`}.
           </p>
 

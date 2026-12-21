@@ -5,6 +5,8 @@ const SIZE = 480
 const CENTER = SIZE / 2
 const ORBIT = 160
 const NODE_RADIUS = 34
+/** Room below the drawing for the labels of the lowest node. */
+const LABEL_ROOM = 24
 
 function positions(ids: NodeId[]): Map<NodeId, { x: number; y: number }> {
   return new Map(
@@ -19,7 +21,7 @@ export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: bo
   const places = positions(snapshot.nodes.map((node) => node.id))
 
   return (
-    <svg className="cluster" viewBox={`0 0 ${SIZE} ${SIZE}`} role="img" aria-label="Cluster state">
+    <svg className="cluster" viewBox={`0 0 ${SIZE} ${SIZE + LABEL_ROOM}`} role="img" aria-label="Cluster state">
       {snapshot.nodes.map((a) =>
         snapshot.nodes
           .filter((b) => b.id > a.id)
@@ -67,6 +69,11 @@ export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: bo
             <text x={x} y={y + NODE_RADIUS + 20} className="node-label">
               {!node.up ? 'crashed' : roles ? `${node.role} · term ${node.term}` : 'up'}
             </text>
+            {roles && node.up && (
+              <text x={x} y={y + NODE_RADIUS + 38} className="node-label applied">
+                applied {node.applied}
+              </text>
+            )}
           </g>
         )
       })}

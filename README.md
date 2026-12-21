@@ -5,7 +5,7 @@
 
 **Drest** (*Deterministic REplicated STore*) is a distributed key-value store built entirely by LLM agents and tested by deterministic simulation.
 
-> Status: milestone 3 is done: a deterministic simulator runs a whole cluster from a seed, with crashes, power loss and network splits, and finds on its own the lost write in a replication protocol that is wrong on purpose; the visualizer runs it in the browser. A single node keeps its data on disk with an LSM-tree. There is no consensus yet; milestone 4 (Raft) is next.
+> Status: milestone 4 is done: the cluster runs Raft, with client sessions so retried operations apply once, and a deterministic simulator that breaks it with crashes, power loss and network splits finds no lost write in thousands of seeds. A replication protocol that is wrong on purpose is kept to show that the simulator does find bugs; the visualizer runs both in the browser. A single node keeps its data on disk with an LSM-tree.
 
 ## What it is
 
@@ -44,14 +44,15 @@ Without options, data lives in memory for the length of the session. With `--dat
 $ cargo run -p drest-cli -- --data-dir ./data
 ```
 
-The deterministic simulator runs a whole cluster from a seed. For now it runs a replication protocol that is wrong on purpose, to show that the simulator finds bugs:
+The deterministic simulator runs a whole cluster from a seed. It runs Raft by default; `--protocol naive` runs a replication protocol that is wrong on purpose, to show that the simulator finds bugs:
 
 ```console
 $ cargo run -p drest-sim -- --seed 42 --trace run.jsonl
 $ cargo run -p drest-sim -- --seeds 0..1000
+$ cargo run -p drest-sim -- --seeds 0..1000 --protocol naive
 ```
 
-The same seed always gives the same run, byte for byte. The visualizer runs the same simulator in the browser, compiled to WebAssembly, and can search for a seed that loses a write (needs Node.js and `wasm-pack`, see [`web/README.md`](web/README.md)):
+The same seed always gives the same run, byte for byte. The visualizer runs the same simulator in the browser, compiled to WebAssembly, lets you pick the protocol, and can search for a seed that breaks a check (needs Node.js and `wasm-pack`, see [`web/README.md`](web/README.md)):
 
 ```console
 $ npm --prefix web ci
