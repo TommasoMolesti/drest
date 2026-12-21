@@ -33,8 +33,9 @@
 //! - **Reads** skip the log (ReadIndex, section 6.4 of the thesis). Once
 //!   the leader has committed an entry of its own term, it notes its commit
 //!   index as the read's index and sends a round of
-//!   [`ReadHeartbeat`](RaftMessage::ReadHeartbeat)s. When a majority, counting itself, has
-//!   answered in its term, no other leader can have been elected when the
+//!   [`ReadHeartbeat`](RaftMessage::ReadHeartbeat)s, numbered after every
+//!   read already waiting. When a majority, counting itself, has answered
+//!   that round in its term, no other leader can have been elected when the
 //!   read arrived; it answers from its state machine once it has applied
 //!   up to the read's index.
 
@@ -95,11 +96,15 @@ pub enum RaftMessage {
     /// needs entries the leader has cut from its log. The follower answers
     /// with an `AppendResponse`.
     InstallSnapshot { term: u64, snapshot: Snapshot },
-    /// The leader of `term` asks whether it is still the leader, for the
-    /// reads it numbered up to `round`. A follower treats it as a
-    /// heartbeat.
+    /// The leader of `term` asks whether it is still the leader, in its
+    /// latest round of read confirmations, `round`; an answer confirms the
+    /// reads waiting for that round or an earlier one. A follower treats it
+    /// as a heartbeat.
     ReadHeartbeat { term: u64, round: u64 },
     /// The answer to a `ReadHeartbeat`, in the follower's current `term`.
+    /// `round` is the heartbeat's round if the follower accepted the
+    /// sender as leader of `term`, and 0, which confirms nothing, if the
+    /// heartbeat came from an older term.
     ReadHeartbeatResponse { term: u64, round: u64 },
 }
 
@@ -381,6 +386,18 @@ impl<D: Disk> RaftNode<D> {
         for peer in Self::peers(ctx) {
             self.send_entries(ctx, peer);
         }
+        // The latest round may have been lost: send it again while reads
+        // wait for it. Its answers are sent after every waiting read
+        // arrived, so they confirm them as well as the first ones would.
+        if self.reads.iter().any(|read| read.ready.is_some()) {
+            let message = RaftMessage::ReadHeartbeat {
+                term: self.state.term(),
+                round: self.round,
+            };
+            for peer in Self::peers(ctx) {
+                ctx.send(peer, message.clone());
+            }
+        }
         self.heartbeat_timer = Some(self.timer(ctx, HEARTBEAT_INTERVAL));
     }
 
@@ -507,6 +524,11 @@ impl<D: Disk> RaftNode<D> {
         term: u64,
         round: u64,
     ) {
+        // Round numbers start again from 0 when a node restarts, so an
+        // answer to a heartbeat of an older term must not carry its round:
+        // the sender may have restarted and lead this term, with rounds of
+        // the same numbers that this answer did not see.
+        let mut answered = 0;
         if term >= self.state.term() {
             if term > self.state.term() || self.role != Role::Follower {
                 self.become_follower(ctx, term, Some(from));
@@ -514,12 +536,13 @@ impl<D: Disk> RaftNode<D> {
                 self.leader = Some(from);
             }
             self.reset_election_timer(ctx);
+            answered = round;
         }
         ctx.send(
             from,
             RaftMessage::ReadHeartbeatResponse {
                 term: self.state.term(),
-                round,
+                round: answered,
             },
         );
     }
@@ -902,6 +925,11 @@ impl<D: Disk> Node for RaftNode<D> {
             return;
         }
         if let Command::Get { .. } = command {
+            if let Err(error) = command.validate() {
+                // An invalid read reads nothing: no need to wait.
+                ctx.respond(request, Err(error));
+                return;
+            }
             if self.unsafe_reads {
                 let result = self.machine.apply(command);
                 ctx.respond(request, result);

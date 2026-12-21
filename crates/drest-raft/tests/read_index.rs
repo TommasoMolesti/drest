@@ -270,8 +270,8 @@ fn a_read_heartbeat_of_an_older_term_changes_nothing() {
     assert_eq!(ctx.roles.len(), roles, "no change of role");
     assert_eq!(
         ctx.sent,
-        [(2, ReadHeartbeatResponse { term: 2, round: 4 })],
-        "the answer carries the newer term"
+        [(2, ReadHeartbeatResponse { term: 2, round: 0 })],
+        "the answer carries the newer term and confirms no round"
     );
     let (session, command) = get(1);
     node.on_request(&mut ctx, 9, session, command);
@@ -280,4 +280,110 @@ fn a_read_heartbeat_of_an_older_term_changes_nothing() {
         [(9, Err(Error::NotLeader { leader: Some(3) }))],
         "node 3 is still the leader it knows"
     );
+}
+
+/// Node 1 of 3, freshly opened, leader of `term` with its empty entry
+/// committed: its rounds start again from 1.
+fn leader_in(term: u64) -> (RaftNode<MemDisk>, Fake) {
+    let mut node = RaftNode::open(MemDisk::new()).unwrap();
+    let mut ctx = Fake::new(3);
+    node.on_start(&mut ctx);
+    node.on_message(
+        &mut ctx,
+        2,
+        AppendEntries {
+            term: term - 1,
+            prev_index: 0,
+            prev_term: 0,
+            entries: Vec::new(),
+            commit: 0,
+        },
+    );
+    let timer = ctx.last_timer();
+    node.on_timer(&mut ctx, timer);
+    node.on_message(
+        &mut ctx,
+        3,
+        Vote {
+            term,
+            granted: true,
+        },
+    );
+    node.on_message(
+        &mut ctx,
+        3,
+        AppendResponse {
+            term,
+            success: true,
+            index: 1,
+        },
+    );
+    assert_eq!(ctx.role(), Role::Leader);
+    assert_eq!(ctx.roles.last(), Some(&(Role::Leader, term)));
+    ctx.sent.clear();
+    (node, ctx)
+}
+
+#[test]
+fn an_answer_to_a_round_from_before_a_restart_confirms_nothing() {
+    // A follower in term 3 gets a delayed heartbeat that node 1 sent in
+    // term 1, before it crashed.
+    let mut follower = RaftNode::open(MemDisk::new()).unwrap();
+    let mut follower_ctx = Fake::new(3);
+    follower_ctx.id = 2;
+    follower.on_start(&mut follower_ctx);
+    follower.on_message(
+        &mut follower_ctx,
+        3,
+        AppendEntries {
+            term: 3,
+            prev_index: 0,
+            prev_term: 0,
+            entries: Vec::new(),
+            commit: 0,
+        },
+    );
+    follower.on_message(&mut follower_ctx, 1, ReadHeartbeat { term: 1, round: 5 });
+    let (_, answer) = follower_ctx.sent.pop().expect("an answer");
+    // Node 1 restarted, leads term 3, and has its own round 1 out.
+    let (mut node, mut ctx) = leader_in(3);
+    let (session, command) = get(1);
+    node.on_request(&mut ctx, 7, session, command);
+    assert_eq!(rounds_to_2(&ctx), [(3, 1)]);
+    node.on_message(&mut ctx, 2, answer);
+    assert_eq!(ctx.responses, [], "the old answer must not confirm round 1");
+    node.on_message(&mut ctx, 2, ReadHeartbeatResponse { term: 3, round: 1 });
+    assert_eq!(ctx.responses, [(7, Ok(Response::Value(None)))]);
+}
+
+#[test]
+fn a_lost_round_is_sent_again_with_the_next_heartbeat() {
+    let (mut node, mut ctx) = leader();
+    let (session, command) = get(1);
+    node.on_request(&mut ctx, 7, session, command);
+    let (term, round) = rounds_to_2(&ctx)[0];
+    ctx.sent.clear(); // The round is lost.
+    let timer = ctx.last_timer();
+    node.on_timer(&mut ctx, timer);
+    assert_eq!(rounds_to_2(&ctx), [(term, round)]);
+    node.on_message(&mut ctx, 2, ReadHeartbeatResponse { term, round });
+    assert_eq!(ctx.responses, [(7, Ok(Response::Value(None)))]);
+    // With no read waiting, heartbeats carry no read round.
+    ctx.sent.clear();
+    let timer = ctx.last_timer();
+    node.on_timer(&mut ctx, timer);
+    assert_eq!(rounds_to_2(&ctx), []);
+}
+
+#[test]
+fn an_invalid_read_is_answered_at_once() {
+    let (mut node, mut ctx) = leader();
+    node.on_request(
+        &mut ctx,
+        7,
+        Session { client: 1, seq: 1 },
+        Command::Get { key: Vec::new() },
+    );
+    assert_eq!(ctx.responses, [(7, Err(Error::EmptyKey))]);
+    assert_eq!(rounds_to_2(&ctx), []);
 }
