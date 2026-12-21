@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-21: snapshots quietly weakened the applied-at-most-once check
+
+- **What went wrong:** in #35 the author agent added snapshots but left the simulator's at-most-once check (`crates/drest-sim/src/checks.rs`) as it was. On a restart the check forgets what the node applied, which was right while nodes rebuilt their state machine from an empty one. A node that restarts from a snapshot, or installs the leader's, still holds the operations the snapshot covers, but the check no longer knew them, so a node applying one of them again went unreported. The check's code was unchanged, but it caught less, against oracle 7. The same pull request also let a log that starts after index 0 open without its snapshot file, as an empty state machine, instead of failing as corruption.
+- **How it was caught:** review of #35 by the reviewer agent. It dropped the client sessions from restored snapshots: duplicates skipped fell, yet with the default timeout no seed reported a violation. Afterwards, 22 of seeds 0–999 report one.
+- **Fix:** #35 tells the check which operations took effect up to a loaded or installed snapshot, and `DurableState::open` refuses a cut log with no snapshot, or with a snapshot of another term at the same index.
+- **Rule changed:** none. Lesson: a change to what a node keeps across restarts must be followed into every check that models that state, not only into the node.
+
 ## 2026-12-21: a test store called correct applied retried operations twice
 
 - **What went wrong:** in milestone 3 an agent wrote `Slow`, a test store in `crates/drest-sim/tests/simulation.rs` described as "a correct store that answers slowly". It applied every request it received, so a client's retry of an operation already applied took effect a second time: a retried delete answered that the key did not exist. The lost-write check never noticed, so the test passed for a week (it was added on 2026-12-14).

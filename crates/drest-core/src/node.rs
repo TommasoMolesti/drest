@@ -75,6 +75,27 @@ pub struct Applied {
     pub effective: bool,
 }
 
+/// What happened to a snapshot, as a node reports it with
+/// [`Context::snapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotKind {
+    /// The node saved its own state up to the entry.
+    Taken,
+    /// The node replaced its state with a snapshot the leader sent.
+    Installed,
+    /// The node started from a snapshot it had saved before.
+    Loaded,
+}
+
+/// A snapshot a node took, installed or loaded: the state of its state
+/// machine after the entry at `index`, of `term`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Snapshot {
+    pub kind: SnapshotKind,
+    pub index: u64,
+    pub term: u64,
+}
+
 /// A message nodes exchange.
 pub trait Message: Clone + Debug {
     /// A short name for the kind of message, such as `"Replicate"`, shown in
@@ -117,6 +138,10 @@ pub trait Context<M: Message> {
     /// can check that all nodes apply the same entries and each operation
     /// at most once.
     fn applied(&mut self, entry: Applied);
+
+    /// Reports a snapshot. A protocol that cuts its log calls it when it
+    /// takes, installs or starts from a snapshot. Does nothing by default.
+    fn snapshot(&mut self, _snapshot: Snapshot) {}
 }
 
 /// Protocol code: a state machine driven by events.

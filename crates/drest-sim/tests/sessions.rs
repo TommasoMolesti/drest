@@ -329,7 +329,7 @@ fn the_protocol_is_chosen_by_name() {
     assert_eq!(report.trace, run_raft(&config).trace);
     let header = json(report.trace.as_deref().unwrap().lines().next().unwrap());
     assert_eq!(header["protocol"], "raft");
-    assert_eq!(header["version"], 2);
+    assert_eq!(header["version"], 3);
     config.protocol = Protocol::Naive;
     let report = simulate(&config);
     assert_eq!(report.trace, run_naive(&config).trace);

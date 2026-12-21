@@ -13,7 +13,7 @@ import { parseTrace, TraceError } from './trace'
 import electionTrace from '../public/traces/election.jsonl?raw'
 import simulatorTrace from '../../crates/drest-sim/tests/reference/seed-42.jsonl?raw'
 
-const HEADER = '{"format":"drest-trace","version":2,"nodes":[1,2],"seed":null,"protocol":"raft"}'
+const HEADER = '{"format":"drest-trace","version":3,"nodes":[1,2],"seed":null,"protocol":"raft"}'
 
 function trace(...events: object[]) {
   return parseTrace([HEADER, ...events.map((event) => JSON.stringify(event))].join('\n'))
@@ -32,6 +32,14 @@ describe('parseTrace', () => {
 
   it('rejects a file that is not a drest trace', () => {
     expect(() => parseTrace('{"format":"other","version":0}')).toThrow(TraceError)
+  })
+
+  it('still reads version 2, which version 3 only extends', () => {
+    const old = parseTrace('{"format":"drest-trace","version":2,"nodes":[1],"seed":null,"protocol":"raft"}')
+    expect(old.header.version).toBe(2)
+    expect(() => parseTrace('{"format":"drest-trace","version":4,"nodes":[],"seed":null}')).toThrow(
+      /Unsupported trace version 4/,
+    )
   })
 
   it('rejects an unknown version', () => {
@@ -125,6 +133,8 @@ describe('snapshotAt', () => {
       { t: 3, kind: 'client_response', node: 2, id: 5, ok: false },
       { t: 4, kind: 'client_response', node: 3, id: 6, ok: true, value: '1' },
       { t: 5, kind: 'entry_applied', node: 3, index: 9, term: 2 },
+      { t: 6, kind: 'snapshot_taken', node: 3, index: 100, term: 2 },
+      { t: 7, kind: 'snapshot_installed', node: 1, index: 100, term: 2 },
     )
     expect(parsed.events.map(describeEvent)).toEqual([
       'client 2 → 1: put x = 1',
@@ -132,6 +142,8 @@ describe('snapshotAt', () => {
       '2 → client: error',
       '3 → client: ok 1',
       'node 3 applied entry 9 (term 2)',
+      'node 3 took a snapshot up to entry 100 (term 2)',
+      "node 1 installed the leader's snapshot up to entry 100 (term 2)",
     ])
   })
 
@@ -193,7 +205,7 @@ describe('reference trace of the simulator, seed 42', () => {
   it('is read, every event described', () => {
     expect(parsed.header).toEqual({
       format: 'drest-trace',
-      version: 2,
+      version: 3,
       nodes: [1, 2, 3],
       seed: 42,
       protocol: 'naive',

@@ -34,11 +34,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{
     Applied, ClientId, Command, Context, Error, Message, Node, NodeId, RequestId, Response, Role,
-    Session, StateMachine, TimerId,
+    Session, SnapshotKind, StateMachine, TimerId,
 };
-use drest_storage::{Disk, MemStorage, StorageError};
+use drest_storage::{Disk, MemStorage, Storage, StorageError};
 
-use crate::log::{DurableState, Entry};
+use crate::log::{DurableState, Entry, SavedResult, Snapshot};
 
 /// Shortest election timeout, in milliseconds.
 pub const ELECTION_TIMEOUT_MIN: u64 = 150;
@@ -48,6 +48,9 @@ pub const ELECTION_TIMEOUT_MAX: u64 = 300;
 pub const HEARTBEAT_INTERVAL: u64 = 50;
 /// Most entries a leader sends in one `AppendEntries`.
 pub const MAX_ENTRIES_PER_MESSAGE: usize = 64;
+/// A node takes a snapshot after applying an entry whose index is a
+/// multiple of this.
+pub const SNAPSHOT_INTERVAL: u64 = 100;
 
 /// The messages Raft nodes exchange.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +81,10 @@ pub enum RaftMessage {
         success: bool,
         index: u64,
     },
+    /// The leader of `term` sends its snapshot, whole, to a follower that
+    /// needs entries the leader has cut from its log. The follower answers
+    /// with an `AppendResponse`.
+    InstallSnapshot { term: u64, snapshot: Snapshot },
 }
 
 impl Message for RaftMessage {
@@ -87,6 +94,7 @@ impl Message for RaftMessage {
             RaftMessage::Vote { .. } => "Vote",
             RaftMessage::AppendEntries { .. } => "AppendEntries",
             RaftMessage::AppendResponse { .. } => "AppendResponse",
+            RaftMessage::InstallSnapshot { .. } => "InstallSnapshot",
         }
     }
 }
@@ -117,16 +125,23 @@ pub struct RaftNode<D> {
 }
 
 impl<D: Disk> RaftNode<D> {
-    /// Opens a node on `disk`, reading the term, vote and log it holds.
+    /// Opens a node on `disk`, reading the term, vote, log and snapshot it
+    /// holds. With a snapshot, the state machine starts from it.
     pub fn open(disk: D) -> Result<Self, StorageError> {
+        let state = DurableState::open(disk)?;
+        let (machine, sessions) = match state.snapshot() {
+            Some(snapshot) => restore(snapshot),
+            None => (StateMachine::new(MemStorage::new()), BTreeMap::new()),
+        };
+        let applied = state.snapshot_index();
         Ok(Self {
-            state: DurableState::open(disk)?,
+            state,
             role: Role::Follower,
             leader: None,
-            commit_index: 0,
-            last_applied: 0,
-            machine: StateMachine::new(MemStorage::new()),
-            sessions: BTreeMap::new(),
+            commit_index: applied,
+            last_applied: applied,
+            machine,
+            sessions,
             votes: BTreeSet::new(),
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
@@ -150,6 +165,43 @@ impl<D: Disk> RaftNode<D> {
     /// The index of the last entry the node applied.
     pub fn last_applied(&self) -> u64 {
         self.last_applied
+    }
+
+    /// The index of the last entry its snapshot covers, or 0.
+    pub fn snapshot_index(&self) -> u64 {
+        self.state.snapshot_index()
+    }
+
+    /// How many entries the node's log holds after its snapshot.
+    pub fn log_len(&self) -> usize {
+        self.state.log_len()
+    }
+
+    /// Saves a snapshot of the state machine as of the last applied entry.
+    fn take_snapshot<C: Context<RaftMessage>>(&mut self, ctx: &mut C, term: u64) {
+        let snapshot = Snapshot {
+            index: self.last_applied,
+            term,
+            data: self
+                .machine
+                .storage()
+                .iter()
+                .map(|(k, v)| (k.to_vec(), v.to_vec()))
+                .collect(),
+            sessions: self
+                .sessions
+                .iter()
+                .map(|(&client, (seq, result))| (client, *seq, SavedResult::save(result)))
+                .collect(),
+        };
+        self.state
+            .save_snapshot(snapshot)
+            .expect("the snapshot could not be written to disk");
+        ctx.snapshot(drest_core::Snapshot {
+            kind: SnapshotKind::Taken,
+            index: self.last_applied,
+            term,
+        });
     }
 
     fn majority<C: Context<RaftMessage>>(ctx: &C) -> usize {
@@ -277,6 +329,21 @@ impl<D: Disk> RaftNode<D> {
 
     fn send_entries<C: Context<RaftMessage>>(&mut self, ctx: &mut C, peer: NodeId) {
         let next = self.next_index[&peer];
+        if next <= self.state.snapshot_index() {
+            let snapshot = self
+                .state
+                .snapshot()
+                .expect("a log that starts late has a snapshot")
+                .clone();
+            ctx.send(
+                peer,
+                RaftMessage::InstallSnapshot {
+                    term: self.state.term(),
+                    snapshot,
+                },
+            );
+            return;
+        }
         let prev_index = next - 1;
         let prev_term = self
             .state
@@ -348,7 +415,62 @@ impl<D: Disk> RaftNode<D> {
                     ctx.respond(request, result.clone());
                 }
             }
+            if index.is_multiple_of(SNAPSHOT_INTERVAL) {
+                self.take_snapshot(ctx, entry.term);
+            }
         }
+    }
+
+    fn on_install_snapshot<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        from: NodeId,
+        term: u64,
+        snapshot: Snapshot,
+    ) {
+        if term < self.state.term() {
+            ctx.send(
+                from,
+                RaftMessage::AppendResponse {
+                    term: self.state.term(),
+                    success: false,
+                    index: 0,
+                },
+            );
+            return;
+        }
+        if term > self.state.term() || self.role != Role::Follower {
+            self.become_follower(ctx, term, Some(from));
+        } else {
+            self.leader = Some(from);
+        }
+        self.reset_election_timer(ctx);
+        let index = snapshot.index;
+        // A snapshot no newer than what this node applied adds nothing.
+        if index > self.last_applied {
+            let (machine, sessions) = restore(&snapshot);
+            let snapshot_term = snapshot.term;
+            self.state
+                .save_snapshot(snapshot)
+                .expect("the snapshot could not be written to disk");
+            self.machine = machine;
+            self.sessions = sessions;
+            self.last_applied = index;
+            self.commit_index = self.commit_index.max(index);
+            ctx.snapshot(drest_core::Snapshot {
+                kind: SnapshotKind::Installed,
+                index,
+                term: snapshot_term,
+            });
+        }
+        ctx.send(
+            from,
+            RaftMessage::AppendResponse {
+                term: self.state.term(),
+                success: true,
+                index,
+            },
+        );
     }
 
     fn on_request_vote<C: Context<RaftMessage>>(
@@ -408,9 +530,9 @@ impl<D: Disk> RaftNode<D> {
     ) {
         let RaftMessage::AppendEntries {
             term,
-            prev_index,
-            prev_term,
-            entries,
+            mut prev_index,
+            mut prev_term,
+            mut entries,
             commit,
         } = message
         else {
@@ -436,6 +558,27 @@ impl<D: Disk> RaftNode<D> {
             self.leader = Some(from);
         }
         self.reset_election_timer(ctx);
+
+        // Entries up to the snapshot are committed and already here.
+        let last_sent = prev_index + entries.len() as u64;
+        let base = self.state.snapshot_index();
+        if prev_index < base {
+            let covered = ((base - prev_index) as usize).min(entries.len());
+            entries.drain(..covered);
+            if last_sent <= base {
+                ctx.send(
+                    from,
+                    RaftMessage::AppendResponse {
+                        term: self.state.term(),
+                        success: true,
+                        index: last_sent,
+                    },
+                );
+                return;
+            }
+            prev_index = base;
+            prev_term = self.state.term_at(base).expect("the snapshot's term");
+        }
 
         if prev_index > self.state.last_index() {
             refuse(self, ctx, self.state.last_index());
@@ -520,6 +663,13 @@ impl<D: Disk> Node for RaftNode<D> {
 
     fn on_start<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
         ctx.role_changed(Role::Follower, self.state.term());
+        if let Some(snapshot) = self.state.snapshot() {
+            ctx.snapshot(drest_core::Snapshot {
+                kind: SnapshotKind::Loaded,
+                index: snapshot.index,
+                term: snapshot.term,
+            });
+        }
         self.reset_election_timer(ctx);
     }
 
@@ -542,6 +692,9 @@ impl<D: Disk> Node for RaftNode<D> {
                 success,
                 index,
             } => self.on_append_response(ctx, from, term, success, index),
+            RaftMessage::InstallSnapshot { term, snapshot } => {
+                self.on_install_snapshot(ctx, from, term, snapshot)
+            }
         }
     }
 
@@ -593,4 +746,25 @@ impl<D: Disk> Node for RaftNode<D> {
             },
         );
     }
+}
+
+/// The state machine and sessions a snapshot holds.
+type Restored = (
+    StateMachine<MemStorage>,
+    BTreeMap<ClientId, (u64, Result<Response, Error>)>,
+);
+
+fn restore(snapshot: &Snapshot) -> Restored {
+    let mut storage = MemStorage::new();
+    for (key, value) in &snapshot.data {
+        storage
+            .put(key.clone(), value.clone())
+            .expect("memory storage never fails");
+    }
+    let sessions = snapshot
+        .sessions
+        .iter()
+        .map(|(client, seq, result)| (*client, (*seq, result.restore())))
+        .collect();
+    (StateMachine::new(storage), sessions)
 }

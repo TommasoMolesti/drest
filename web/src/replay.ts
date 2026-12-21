@@ -199,6 +199,10 @@ export function describe(event: TraceEvent): string {
       return `${event.node} → client: ${event.ok ? 'ok' : 'error'}${event.value == null ? '' : ` ${event.value}`}`
     case 'entry_applied':
       return `node ${event.node} applied entry ${event.index} (term ${event.term})`
+    case 'snapshot_taken':
+      return `node ${event.node} took a snapshot up to entry ${event.index} (term ${event.term})`
+    case 'snapshot_installed':
+      return `node ${event.node} installed the leader's snapshot up to entry ${event.index} (term ${event.term})`
     case 'network_partitioned':
       return `network split: ${event.groups.map((group) => `{${group.join(', ')}}`).join(' | ')}`
     case 'network_healed':

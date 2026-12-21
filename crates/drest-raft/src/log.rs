@@ -1,6 +1,7 @@
-//! What a Raft node keeps on disk: its current term, its vote and its log.
+//! What a Raft node keeps on disk: its current term, its vote, its log and
+//! its last snapshot.
 //!
-//! Everything lives in one append-only file of records. Each record is a
+//! Term, vote and log live in one append-only file of records. Each record is a
 //! 4-byte length, a 4-byte CRC32 of the payload and the payload, JSON
 //! encoded. A change is appended and synced before the call returns, so a
 //! node never acts on state that a power loss could take back. On open, the
@@ -8,15 +9,23 @@
 //! wrong checksum was never synced, so nobody acted on it: it is dropped and
 //! the file is cut there. A bad record anywhere else is corruption, and
 //! open fails instead of guessing.
+//!
+//! The last snapshot lives in a second file, one record in the same format.
+//! Saving a snapshot replaces that file, then rewrites the log without the
+//! entries the snapshot covers. Each file is replaced by writing a new one,
+//! syncing it, renaming it over the old one and syncing the directory, so a
+//! power loss leaves the old file or the new one, never a mix.
 
 use std::io;
 
-use drest_core::{Command, NodeId, Session};
+use drest_core::{ClientId, Command, Error, NodeId, Response, Session};
 use drest_storage::{Disk, StorageError};
 use serde::{Deserialize, Serialize};
 
-/// The file that holds a node's Raft state.
+/// The file that holds a node's term, vote and log.
 pub const FILE: &str = "raft.log";
+/// The file that holds a node's last snapshot.
+pub const SNAPSHOT_FILE: &str = "raft.snapshot";
 
 const HEADER: usize = 8;
 
@@ -30,7 +39,7 @@ pub struct Entry {
     pub operation: Option<(Session, Command)>,
 }
 
-/// A change to the durable state, as written in the file.
+/// A change to the durable state, as written in the log file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Record {
     /// The current term and the vote cast in it.
@@ -38,10 +47,69 @@ enum Record {
         term: u64,
         voted_for: Option<NodeId>,
     },
+    /// The log starts after the entry at `index`, of `term`, which a
+    /// snapshot covers. Only ever the second record of a rewritten log.
+    Base { index: u64, term: u64 },
     /// Removes every entry from `index` on.
     Truncate { index: u64 },
     /// Adds `entry` at the end of the log.
     Append { entry: Entry },
+}
+
+/// The answer a state machine gave to an operation, as a snapshot keeps it
+/// for the client's session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedResult {
+    Ok(Response),
+    EmptyKey,
+    KeyTooLong {
+        len: usize,
+    },
+    ValueTooLarge {
+        len: usize,
+    },
+    /// A storage error, kept as its message. The in-memory state machine
+    /// of this milestone never fails, so none is expected.
+    Storage(String),
+}
+
+impl SavedResult {
+    /// The result to save for `result`.
+    pub fn save(result: &Result<Response, Error>) -> Self {
+        match result {
+            Ok(response) => SavedResult::Ok(response.clone()),
+            Err(Error::EmptyKey) => SavedResult::EmptyKey,
+            Err(Error::KeyTooLong { len }) => SavedResult::KeyTooLong { len: *len },
+            Err(Error::ValueTooLarge { len }) => SavedResult::ValueTooLarge { len: *len },
+            Err(error) => SavedResult::Storage(error.to_string()),
+        }
+    }
+
+    /// The result this saved one stands for.
+    pub fn restore(&self) -> Result<Response, Error> {
+        match self {
+            SavedResult::Ok(response) => Ok(response.clone()),
+            SavedResult::EmptyKey => Err(Error::EmptyKey),
+            SavedResult::KeyTooLong { len } => Err(Error::KeyTooLong { len: *len }),
+            SavedResult::ValueTooLarge { len } => Err(Error::ValueTooLarge { len: *len }),
+            SavedResult::Storage(message) => {
+                Err(Error::Storage(io::Error::other(message.clone()).into()))
+            }
+        }
+    }
+}
+
+/// The state of a node's state machine after the entry at `index`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The index of the last entry the snapshot covers.
+    pub index: u64,
+    /// The term of that entry.
+    pub term: u64,
+    /// Every key and its value, in key order.
+    pub data: Vec<(Vec<u8>, Vec<u8>)>,
+    /// For each client, the last operation applied and its answer.
+    pub sessions: Vec<(ClientId, u64, SavedResult)>,
 }
 
 /// The durable state of a Raft node, and the disk it lives on.
@@ -50,24 +118,45 @@ pub struct DurableState<D> {
     disk: D,
     term: u64,
     voted_for: Option<NodeId>,
-    /// Entry `i` of the log is `log[i - 1]`; indices start at 1.
+    /// The last snapshot saved, if any.
+    snapshot: Option<Snapshot>,
+    /// The log holds the entries after this index, which the snapshot
+    /// covers; 0 without a snapshot.
+    base_index: u64,
+    /// The term of the entry at `base_index`; 0 without a snapshot.
+    base_term: u64,
+    /// Entry `base_index + i` of the log is `log[i - 1]`.
     log: Vec<Entry>,
 }
 
 impl<D: Disk> DurableState<D> {
     /// Reads the state from `disk`, creating an empty one if there is none.
     pub fn open(mut disk: D) -> Result<Self, StorageError> {
+        let names = disk.list()?;
+        // A new file that was never renamed into place was never in use.
+        for name in [new_name(FILE), new_name(SNAPSHOT_FILE)] {
+            if names.contains(&name) {
+                disk.delete(&name)?;
+                disk.sync_dir()?;
+            }
+        }
+        if !names.iter().any(|name| name == FILE) {
+            disk.create(FILE)?;
+            disk.sync(FILE)?;
+            disk.sync_dir()?;
+        }
+        let snapshot = if names.iter().any(|name| name == SNAPSHOT_FILE) {
+            Some(read_snapshot(&mut disk)?)
+        } else {
+            None
+        };
         let mut state = Self {
-            disk: {
-                if !disk.list()?.iter().any(|name| name == FILE) {
-                    disk.create(FILE)?;
-                    disk.sync(FILE)?;
-                    disk.sync_dir()?;
-                }
-                disk
-            },
+            disk,
             term: 0,
             voted_for: None,
+            snapshot: None,
+            base_index: 0,
+            base_term: 0,
             log: Vec::new(),
         };
         let bytes = state.disk.read(FILE)?;
@@ -75,7 +164,7 @@ impl<D: Disk> DurableState<D> {
         while offset < bytes.len() {
             match decode(&bytes[offset..]) {
                 Decoded::Record(record, len) => {
-                    state.replay(record)?;
+                    state.replay(record, offset)?;
                     offset += len;
                 }
                 Decoded::Torn => {
@@ -87,6 +176,34 @@ impl<D: Disk> DurableState<D> {
                     return Err(corruption(format!("{FILE} at byte {offset}: {reason}")));
                 }
             }
+        }
+        if let Some(snapshot) = snapshot {
+            if snapshot.index < state.base_index {
+                return Err(corruption(format!(
+                    "{SNAPSHOT_FILE} ends at index {}, before the log starts at {}",
+                    snapshot.index,
+                    state.base_index + 1
+                )));
+            }
+            if snapshot.index == state.base_index && snapshot.term != state.base_term {
+                return Err(corruption(format!(
+                    "{SNAPSHOT_FILE} ends at index {} of term {}, but the log says term {}",
+                    snapshot.index, snapshot.term, state.base_term
+                )));
+            }
+            // A power loss may have come between saving the snapshot and
+            // rewriting the log: finish the job.
+            let rewrite = snapshot.index > state.base_index;
+            state.adopt(snapshot);
+            if rewrite {
+                state.rewrite_log()?;
+            }
+        } else if state.base_index > 0 {
+            // The log is only ever cut after the snapshot is safely saved.
+            return Err(corruption(format!(
+                "{FILE} starts after index {}, but there is no {SNAPSHOT_FILE}",
+                state.base_index
+            )));
         }
         Ok(state)
     }
@@ -101,36 +218,64 @@ impl<D: Disk> DurableState<D> {
         self.voted_for
     }
 
-    /// The index of the last entry, or 0 if the log is empty.
+    /// The last snapshot saved, if any.
+    pub fn snapshot(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    /// The index of the last entry the snapshot covers, or 0.
+    pub fn snapshot_index(&self) -> u64 {
+        self.base_index
+    }
+
+    /// How many entries the log holds, after the snapshot.
+    pub fn log_len(&self) -> usize {
+        self.log.len()
+    }
+
+    /// The index of the last entry, or of the snapshot if the log after it
+    /// is empty, or 0.
     pub fn last_index(&self) -> u64 {
-        self.log.len() as u64
+        self.base_index + self.log.len() as u64
     }
 
-    /// The term of the entry at `index`: 0 for index 0, `None` past the end.
+    /// The term of the entry at `index`: the snapshot's term at its index,
+    /// 0 for index 0, `None` before the snapshot or past the end.
     pub fn term_at(&self, index: u64) -> Option<u64> {
-        match index {
-            0 => Some(0),
-            i => self.log.get(i as usize - 1).map(|e| e.term),
+        if index == self.base_index {
+            return Some(self.base_term);
         }
+        if index < self.base_index {
+            return None;
+        }
+        self.log
+            .get((index - self.base_index) as usize - 1)
+            .map(|e| e.term)
     }
 
-    /// The term of the last entry, or 0 if the log is empty.
+    /// The term of the last entry, or of the snapshot, or 0.
     pub fn last_term(&self) -> u64 {
-        self.log.last().map_or(0, |e| e.term)
+        self.log.last().map_or(self.base_term, |e| e.term)
     }
 
     /// The entry at `index`.
     ///
     /// # Panics
     ///
-    /// If there is no entry at `index`.
+    /// If the log holds no entry at `index`.
     pub fn entry(&self, index: u64) -> &Entry {
-        &self.log[index as usize - 1]
+        assert!(index > self.base_index, "entry {index} is in the snapshot");
+        &self.log[(index - self.base_index) as usize - 1]
     }
 
     /// The entries from `from` on, at most `max` of them.
+    ///
+    /// # Panics
+    ///
+    /// If `from` is in the snapshot.
     pub fn entries_from(&self, from: u64, max: usize) -> Vec<Entry> {
-        let start = (from.max(1) - 1) as usize;
+        assert!(from > self.base_index, "entry {from} is in the snapshot");
+        let start = (from - self.base_index) as usize - 1;
         self.log.iter().skip(start).take(max).cloned().collect()
     }
 
@@ -144,6 +289,10 @@ impl<D: Disk> DurableState<D> {
 
     /// Removes every entry from `from` on, if `from` is given, then appends
     /// `entries`, durably, with one sync.
+    ///
+    /// # Panics
+    ///
+    /// If `from` is in the snapshot.
     pub fn replace_from(
         &mut self,
         from: Option<u64>,
@@ -151,6 +300,7 @@ impl<D: Disk> DurableState<D> {
     ) -> Result<(), StorageError> {
         let mut records = Vec::with_capacity(entries.len() + 1);
         if let Some(index) = from {
+            assert!(index > self.base_index, "entry {index} is in the snapshot");
             records.push(Record::Truncate { index });
         }
         records.extend(entries.iter().map(|entry| Record::Append {
@@ -161,9 +311,78 @@ impl<D: Disk> DurableState<D> {
         }
         self.write(&records)?;
         for record in records {
-            self.replay(record)?;
+            self.replay(record, usize::MAX)?;
         }
         Ok(())
+    }
+
+    /// Saves `snapshot` and cuts the log up to it, durably. The entries
+    /// after it are kept if the log holds the snapshot's last entry;
+    /// otherwise the log is emptied, as the snapshot replaces it.
+    ///
+    /// First the snapshot goes to a new file, synced and renamed over the
+    /// old one; then the log is rewritten the same way. A power loss in
+    /// between leaves the new snapshot with the old log, which [`open`]
+    /// cuts in turn.
+    ///
+    /// [`open`]: DurableState::open
+    ///
+    /// # Panics
+    ///
+    /// If `snapshot` ends before the current one.
+    pub fn save_snapshot(&mut self, snapshot: Snapshot) -> Result<(), StorageError> {
+        assert!(
+            snapshot.index >= self.base_index,
+            "snapshot at {} is older than the one at {}",
+            snapshot.index,
+            self.base_index
+        );
+        let mut bytes = Vec::new();
+        encode(&snapshot, &mut bytes);
+        replace_file(&mut self.disk, SNAPSHOT_FILE, &bytes)?;
+        self.adopt(snapshot);
+        self.rewrite_log()
+    }
+
+    /// Makes `snapshot` the base of the log in memory.
+    fn adopt(&mut self, snapshot: Snapshot) {
+        if self.term_at(snapshot.index) == Some(snapshot.term) {
+            let keep = (snapshot.index - self.base_index) as usize;
+            self.log.drain(..keep);
+        } else {
+            self.log.clear();
+        }
+        self.base_index = snapshot.index;
+        self.base_term = snapshot.term;
+        self.snapshot = Some(snapshot);
+    }
+
+    /// Writes the whole log anew, from the current base.
+    fn rewrite_log(&mut self) -> Result<(), StorageError> {
+        let mut bytes = Vec::new();
+        encode(
+            &Record::Vote {
+                term: self.term,
+                voted_for: self.voted_for,
+            },
+            &mut bytes,
+        );
+        encode(
+            &Record::Base {
+                index: self.base_index,
+                term: self.base_term,
+            },
+            &mut bytes,
+        );
+        for entry in &self.log {
+            encode(
+                &Record::Append {
+                    entry: entry.clone(),
+                },
+                &mut bytes,
+            );
+        }
+        replace_file(&mut self.disk, FILE, &bytes)
     }
 
     fn write(&mut self, records: &[Record]) -> Result<(), StorageError> {
@@ -175,20 +394,32 @@ impl<D: Disk> DurableState<D> {
         self.disk.sync(FILE)
     }
 
-    fn replay(&mut self, record: Record) -> Result<(), StorageError> {
+    /// Applies `record`, read at byte `offset` of the file, or written now
+    /// if `offset` is `usize::MAX`.
+    fn replay(&mut self, record: Record, offset: usize) -> Result<(), StorageError> {
         match record {
             Record::Vote { term, voted_for } => {
                 self.term = term;
                 self.voted_for = voted_for;
             }
-            Record::Truncate { index } => {
-                if index == 0 || index > self.last_index() + 1 {
+            Record::Base { index, term } => {
+                if self.base_index != 0 || !self.log.is_empty() || offset == 0 {
                     return Err(corruption(format!(
-                        "truncate at index {index} of a log of {} entries",
+                        "{FILE} at byte {offset}: a log base after other entries"
+                    )));
+                }
+                self.base_index = index;
+                self.base_term = term;
+            }
+            Record::Truncate { index } => {
+                if index <= self.base_index || index > self.last_index() + 1 {
+                    return Err(corruption(format!(
+                        "truncate at index {index} of a log from {} to {}",
+                        self.base_index + 1,
                         self.last_index()
                     )));
                 }
-                self.log.truncate(index as usize - 1);
+                self.log.truncate((index - self.base_index) as usize - 1);
             }
             Record::Append { entry } => self.log.push(entry),
         }
@@ -196,13 +427,43 @@ impl<D: Disk> DurableState<D> {
     }
 }
 
-enum Decoded {
-    Record(Record, usize),
+/// The name of the new copy of `name` while it is being written.
+fn new_name(name: &str) -> String {
+    format!("{name}.new")
+}
+
+/// Replaces file `name` with one holding `bytes`, so that a power loss at
+/// any point leaves either the old file or the new one.
+fn replace_file<D: Disk>(disk: &mut D, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
+    let new = new_name(name);
+    disk.create(&new)?;
+    disk.append(&new, bytes)?;
+    disk.sync(&new)?;
+    disk.rename(&new, name)?;
+    disk.sync_dir()
+}
+
+/// Reads the snapshot file, which was synced before it got its name, so
+/// any damage is corruption.
+fn read_snapshot<D: Disk>(disk: &mut D) -> Result<Snapshot, StorageError> {
+    let bytes = disk.read(SNAPSHOT_FILE)?;
+    match decode(&bytes) {
+        Decoded::Record(snapshot, len) if len == bytes.len() => Ok(snapshot),
+        Decoded::Record(..) => Err(corruption(format!(
+            "{SNAPSHOT_FILE}: bytes after the snapshot"
+        ))),
+        Decoded::Torn => Err(corruption(format!("{SNAPSHOT_FILE}: cut short"))),
+        Decoded::Corrupt(reason) => Err(corruption(format!("{SNAPSHOT_FILE}: {reason}"))),
+    }
+}
+
+enum Decoded<T> {
+    Record(T, usize),
     Torn,
     Corrupt(String),
 }
 
-fn encode(record: &Record, out: &mut Vec<u8>) {
+fn encode<T: Serialize>(record: &T, out: &mut Vec<u8>) {
     let payload = serde_json::to_vec(record).expect("records always serialize");
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
@@ -210,7 +471,7 @@ fn encode(record: &Record, out: &mut Vec<u8>) {
 }
 
 /// Decodes the record at the start of `bytes`, the rest of the file.
-fn decode(bytes: &[u8]) -> Decoded {
+fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Decoded<T> {
     if bytes.len() < HEADER {
         return Decoded::Torn;
     }
@@ -335,6 +596,58 @@ mod tests {
         disk.append(FILE, &bytes).unwrap();
         let error = DurableState::open(&mut disk).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_cut_log_without_its_snapshot_is_corruption() {
+        let mut disk = MemDisk::new();
+        let mut state = DurableState::open(&mut disk).unwrap();
+        let entries: Vec<Entry> = (0..3)
+            .map(|_| Entry {
+                term: 1,
+                operation: None,
+            })
+            .collect();
+        state.replace_from(None, &entries).unwrap();
+        state.save_snapshot(snapshot(2, 1)).unwrap();
+        drop(state);
+        disk.delete(SNAPSHOT_FILE).unwrap();
+        let error = DurableState::open(&mut disk).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_snapshot_of_another_term_than_the_log_base_is_corruption() {
+        let mut disk = MemDisk::new();
+        let mut state = DurableState::open(&mut disk).unwrap();
+        let entries: Vec<Entry> = (0..3)
+            .map(|_| Entry {
+                term: 1,
+                operation: None,
+            })
+            .collect();
+        state.replace_from(None, &entries).unwrap();
+        state.save_snapshot(snapshot(2, 1)).unwrap();
+        drop(state);
+        // Overwrite the snapshot with one claiming term 2 at the same index.
+        replace_file(&mut disk, SNAPSHOT_FILE, &snapshot_bytes(&snapshot(2, 2))).unwrap();
+        let error = DurableState::open(&mut disk).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    fn snapshot(index: u64, term: u64) -> Snapshot {
+        Snapshot {
+            index,
+            term,
+            data: Vec::new(),
+            sessions: Vec::new(),
+        }
+    }
+
+    fn snapshot_bytes(snapshot: &Snapshot) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        encode(snapshot, &mut bytes);
+        bytes
     }
 
     #[test]

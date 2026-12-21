@@ -4,7 +4,7 @@ use drest_core::NodeId;
 use serde::Serialize;
 
 /// Version of the trace format this simulator writes.
-pub const TRACE_VERSION: u32 = 2;
+pub const TRACE_VERSION: u32 = 3;
 
 /// One event of a trace, without its time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,6 +66,12 @@ pub enum Event {
     },
     /// `node` applied the log entry at `index`, created in `term`.
     EntryApplied { node: NodeId, index: u64, term: u64 },
+    /// `node` saved a snapshot of its state up to the entry at `index`, of
+    /// `term`, and cut its log there.
+    SnapshotTaken { node: NodeId, index: u64, term: u64 },
+    /// `node` replaced its state with the leader's snapshot up to the entry
+    /// at `index`, of `term`.
+    SnapshotInstalled { node: NodeId, index: u64, term: u64 },
     /// The checker found a problem.
     Violation { description: String },
 }
@@ -196,6 +202,22 @@ mod tests {
             },
         );
         trace.push(
+            5,
+            &Event::SnapshotTaken {
+                node: 1,
+                index: 100,
+                term: 2,
+            },
+        );
+        trace.push(
+            5,
+            &Event::SnapshotInstalled {
+                node: 2,
+                index: 100,
+                term: 2,
+            },
+        );
+        trace.push(
             6,
             &Event::Violation {
                 description: "lost write".into(),
@@ -204,7 +226,7 @@ mod tests {
         assert_eq!(
             trace.into_text(),
             concat!(
-                r#"{"format":"drest-trace","version":2,"nodes":[1,2],"seed":42,"protocol":"naive"}"#,
+                r#"{"format":"drest-trace","version":3,"nodes":[1,2],"seed":42,"protocol":"naive"}"#,
                 "\n",
                 r#"{"t":0,"kind":"node_started","node":1}"#,
                 "\n",
@@ -219,6 +241,10 @@ mod tests {
                 r#"{"t":5,"kind":"role_changed","node":1,"role":"leader","term":2}"#,
                 "\n",
                 r#"{"t":5,"kind":"entry_applied","node":1,"index":4,"term":2}"#,
+                "\n",
+                r#"{"t":5,"kind":"snapshot_taken","node":1,"index":100,"term":2}"#,
+                "\n",
+                r#"{"t":5,"kind":"snapshot_installed","node":2,"index":100,"term":2}"#,
                 "\n",
                 r#"{"t":6,"kind":"violation","description":"lost write"}"#,
                 "\n",
