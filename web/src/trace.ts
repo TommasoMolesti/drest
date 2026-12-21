@@ -78,7 +78,7 @@ export function parseTrace(text: string): Trace {
   }
   if (header.version !== SUPPORTED_VERSION && !OLDER_VERSIONS.includes(header.version)) {
     throw new TraceError(
-      `Unsupported trace version ${header.version}; this visualizer reads version ${SUPPORTED_VERSION}.`,
+      `Unsupported trace version ${header.version}; this visualizer reads versions ${[...OLDER_VERSIONS, SUPPORTED_VERSION].join(" and ")}.`,
     )
   }
 

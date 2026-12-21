@@ -185,6 +185,12 @@ impl<D: Disk> DurableState<D> {
                     state.base_index + 1
                 )));
             }
+            if snapshot.index == state.base_index && snapshot.term != state.base_term {
+                return Err(corruption(format!(
+                    "{SNAPSHOT_FILE} ends at index {} of term {}, but the log says term {}",
+                    snapshot.index, snapshot.term, state.base_term
+                )));
+            }
             // A power loss may have come between saving the snapshot and
             // rewriting the log: finish the job.
             let rewrite = snapshot.index > state.base_index;
@@ -192,6 +198,12 @@ impl<D: Disk> DurableState<D> {
             if rewrite {
                 state.rewrite_log()?;
             }
+        } else if state.base_index > 0 {
+            // The log is only ever cut after the snapshot is safely saved.
+            return Err(corruption(format!(
+                "{FILE} starts after index {}, but there is no {SNAPSHOT_FILE}",
+                state.base_index
+            )));
         }
         Ok(state)
     }
@@ -584,6 +596,58 @@ mod tests {
         disk.append(FILE, &bytes).unwrap();
         let error = DurableState::open(&mut disk).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_cut_log_without_its_snapshot_is_corruption() {
+        let mut disk = MemDisk::new();
+        let mut state = DurableState::open(&mut disk).unwrap();
+        let entries: Vec<Entry> = (0..3)
+            .map(|_| Entry {
+                term: 1,
+                operation: None,
+            })
+            .collect();
+        state.replace_from(None, &entries).unwrap();
+        state.save_snapshot(snapshot(2, 1)).unwrap();
+        drop(state);
+        disk.delete(SNAPSHOT_FILE).unwrap();
+        let error = DurableState::open(&mut disk).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_snapshot_of_another_term_than_the_log_base_is_corruption() {
+        let mut disk = MemDisk::new();
+        let mut state = DurableState::open(&mut disk).unwrap();
+        let entries: Vec<Entry> = (0..3)
+            .map(|_| Entry {
+                term: 1,
+                operation: None,
+            })
+            .collect();
+        state.replace_from(None, &entries).unwrap();
+        state.save_snapshot(snapshot(2, 1)).unwrap();
+        drop(state);
+        // Overwrite the snapshot with one claiming term 2 at the same index.
+        replace_file(&mut disk, SNAPSHOT_FILE, &snapshot_bytes(&snapshot(2, 2))).unwrap();
+        let error = DurableState::open(&mut disk).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    fn snapshot(index: u64, term: u64) -> Snapshot {
+        Snapshot {
+            index,
+            term,
+            data: Vec::new(),
+            sessions: Vec::new(),
+        }
+    }
+
+    fn snapshot_bytes(snapshot: &Snapshot) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        encode(snapshot, &mut bytes);
+        bytes
     }
 
     #[test]

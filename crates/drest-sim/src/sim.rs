@@ -841,6 +841,7 @@ where
                     }
                     SnapshotKind::Installed => {
                         self.stats.snapshots_installed += 1;
+                        self.safety.snapshot_restored(from, index);
                         self.record(Event::SnapshotInstalled {
                             node: from,
                             index,
@@ -849,7 +850,10 @@ where
                     }
                     // Not a trace event: the trace shows the restart, and
                     // the node's first applied entry after it.
-                    SnapshotKind::Loaded => self.stats.starts_from_snapshot += 1,
+                    SnapshotKind::Loaded => {
+                        self.stats.starts_from_snapshot += 1;
+                        self.safety.snapshot_restored(from, index);
+                    }
                 }
             }
             Action::Applied(entry) => {

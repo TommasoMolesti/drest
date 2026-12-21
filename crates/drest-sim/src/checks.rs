@@ -7,7 +7,9 @@
 //!   same log index.
 //! - **At most once:** no node applies the same client operation twice
 //!   while its state machine lives. A node that restarts rebuilds its state
-//!   machine from scratch, so its count starts again.
+//!   machine from its snapshot, or from scratch without one, and a node
+//!   that installs a snapshot takes the leader's: from then on, the
+//!   operations that count as applied are those the snapshot covers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +34,10 @@ pub struct Safety {
     entries: BTreeMap<u64, FirstApplied>,
     /// For each node, the operations its current state machine applied.
     effective: BTreeMap<NodeId, BTreeSet<Session>>,
+    /// For each log index, the operation that took effect there, if one
+    /// did. Every node applies the same entries in the same order, so
+    /// this is the same for all of them.
+    effective_at: BTreeMap<u64, Session>,
 }
 
 impl Safety {
@@ -67,6 +73,7 @@ impl Safety {
         if !entry.effective {
             return None;
         }
+        self.effective_at.insert(entry.index, *session);
         let fresh = self.effective.entry(node).or_default().insert(*session);
         (!fresh).then(|| Violation {
             time: now,
@@ -79,8 +86,21 @@ impl Safety {
     }
 
     /// `node` starts again after a crash, with a new, empty state machine.
+    /// If it holds a snapshot, [`Safety::snapshot_restored`] follows.
     pub fn restarted(&mut self, node: NodeId) {
         self.effective.remove(&node);
+    }
+
+    /// `node`'s state machine becomes a snapshot of the entries up to
+    /// `index`, loaded from its disk or installed from the leader: it holds
+    /// exactly the operations that took effect up to there.
+    pub fn snapshot_restored(&mut self, node: NodeId, index: u64) {
+        let applied = self
+            .effective_at
+            .range(..=index)
+            .map(|(_, session)| *session)
+            .collect();
+        self.effective.insert(node, applied);
     }
 
     fn same_entry_everywhere(
@@ -244,5 +264,23 @@ mod tests {
         assert_eq!(s.applied(2, 2, &entry(1, 1, op.clone())), None);
         s.restarted(1);
         assert_eq!(s.applied(3, 1, &entry(1, 1, op)), None);
+    }
+
+    #[test]
+    fn a_snapshot_holds_the_operations_it_covers() {
+        let mut s = Safety::new();
+        let first = Some((session(1, 1), put("x", "1")));
+        let second = Some((session(1, 2), put("x", "2")));
+        assert_eq!(s.applied(1, 1, &entry(1, 1, first.clone())), None);
+        assert_eq!(s.applied(2, 1, &entry(2, 1, second.clone())), None);
+        // Node 1 restarts from its snapshot up to index 1: applying the
+        // first operation again is a repeat, the second is not.
+        s.restarted(1);
+        s.snapshot_restored(1, 1);
+        assert!(s.applied(3, 1, &entry(3, 1, first.clone())).is_some());
+        assert_eq!(s.applied(4, 1, &entry(2, 1, second.clone())), None);
+        // Node 2 installs the leader's snapshot up to index 2.
+        s.snapshot_restored(2, 2);
+        assert!(s.applied(5, 2, &entry(4, 1, second)).is_some());
     }
 }
