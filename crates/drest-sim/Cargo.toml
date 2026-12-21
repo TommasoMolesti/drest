@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 drest-core.workspace = true
+drest-raft.workspace = true
 drest-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true

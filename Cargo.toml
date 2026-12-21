@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 drest-core = { path = "crates/drest-core" }
+drest-raft = { path = "crates/drest-raft" }
 drest-storage = { path = "crates/drest-storage" }
 drest-sim = { path = "crates/drest-sim" }
 crc32fast = "1"

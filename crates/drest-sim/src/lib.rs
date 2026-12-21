@@ -9,6 +9,7 @@
 //! roles and the log entries they apply is checked for two leaders in one
 //! term, different entries at one index and operations applied twice.
 //!
+//! [`simulate`] runs Raft ([`drest_raft::RaftNode`]) by default.
 //! [`naive::NaiveNode`] is a replication protocol that is wrong on purpose,
 //! used to show that the simulator finds bugs. See
 //! `docs/milestones/m3-deterministic-simulator.md` and
@@ -25,15 +26,27 @@ mod trace;
 pub use disk::SimDisk;
 pub use history::{Completion, History, Operation, Stamp, Violation};
 pub use rng::{MAX_SEED, Rng};
-pub use sim::{Config, Protocol, Report, Stats, run};
+pub use sim::{Config, MAX_TIME, Protocol, Report, Stats, run};
 pub use trace::{Event, TRACE_VERSION, TraceWriter};
 
 /// Runs the protocol [`Config::protocol`] names with the settings in
 /// `config`.
 pub fn simulate(config: &Config) -> Report {
     match config.protocol {
+        Protocol::Raft => run_raft(config),
         Protocol::Naive => run_naive(config),
     }
+}
+
+/// Runs Raft with the settings in `config`, whatever protocol it names.
+pub fn run_raft(config: &Config) -> Report {
+    let config = Config {
+        protocol: Protocol::Raft,
+        ..config.clone()
+    };
+    run(&config, |_, disk| {
+        drest_raft::RaftNode::open(disk).expect("a simulated disk always opens")
+    })
 }
 
 /// Runs the naive replication protocol with the settings in `config`,

@@ -13,8 +13,8 @@ always gives the same run.
   --seed <n>           run one seed and print what happened
   --trace <file>       with --seed, write the trace to <file> (JSON Lines)
   --seeds <a>..<b>     run seeds a to b - 1 and print those with a violation
-  --protocol <name>    the protocol: naive, which is wrong on purpose
-                       (default naive; raft arrives with milestone 4)
+  --protocol <name>    raft (the default) or naive, which is wrong on
+                       purpose
   --nodes <n>          number of nodes (default 3)
   --duration <ms>      simulated milliseconds per run (default 10000)
   --no-faults          no crashes, partitions or lost messages
@@ -118,7 +118,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         seeds: 0..0,
         single: false,
         trace: None,
-        protocol: Protocol::Naive,
+        protocol: Protocol::Raft,
         nodes: 3,
         duration: None,
         faults: true,

@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-21: oracles 3 and 5 measured something close to, but not, what they ask
+
+- **What went wrong:** in #26 the author agent measured oracle 5 by counting every node that still believed it was the leader, so a deposed leader that had not yet heard of a newer term could be counted too, and one partition could count twice. Oracle 3 was measured by operations answered after a client timeout, which does not show that a retried copy reached the log and was stopped by its session.
+- **How it was caught:** review of #26 by the reviewer agent. The margins were large, so no result was wrong, but the numbers did not measure what the spec says.
+- **Fix:** #26 counts only the leader of the highest term, and adds a count of applied entries whose operation sessions had already applied; oracle 3 now requires both measures in at least 100 runs.
+- **Rule changed:** none. Lesson: a stat that backs an oracle should count exactly the event the oracle names, not a proxy for it.
+
 ## 2026-12-21: restart rule of a safety check not tested through a run
 
 - **What went wrong:** in #25 the author agent added the "at most once" check, which forgets a node's applied operations when it restarts, because a restarted node rebuilds its state machine by applying its log again. Only the checker's own unit test covered the rule; the simulator's call to it on restart had no test, and deleting it left the whole suite green. With Raft in part 2, every restart would then have raised a false "operation applied twice".
