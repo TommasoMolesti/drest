@@ -1,6 +1,10 @@
-// Types and parser for the Drest trace format, version 2 (docs/trace-format.md).
+// Types and parser for the Drest trace format, versions 2 and 3
+// (docs/trace-format.md). Version 3 only adds the snapshot events, so a
+// version 2 trace reads the same.
 
-export const SUPPORTED_VERSION = 2
+export const SUPPORTED_VERSION = 3
+/** Older versions this visualizer still reads. */
+const OLDER_VERSIONS = [2]
 
 export type NodeId = number
 export type Role = 'follower' | 'candidate' | 'leader'
@@ -49,6 +53,8 @@ export type TraceEvent =
       leader?: NodeId
     })
   | (BaseEvent & { kind: 'entry_applied'; index: number; term: number })
+  | (BaseEvent & { kind: 'snapshot_taken'; index: number; term: number })
+  | (BaseEvent & { kind: 'snapshot_installed'; index: number; term: number })
   | (ClusterEvent & { kind: 'network_partitioned'; groups: NodeId[][] })
   | (ClusterEvent & { kind: 'network_healed' })
   | (ClusterEvent & { kind: 'violation'; description: string })
@@ -70,7 +76,7 @@ export function parseTrace(text: string): Trace {
   if (header.format !== 'drest-trace') {
     throw new TraceError('Line 1 is not a drest-trace header.')
   }
-  if (header.version !== SUPPORTED_VERSION) {
+  if (header.version !== SUPPORTED_VERSION && !OLDER_VERSIONS.includes(header.version)) {
     throw new TraceError(
       `Unsupported trace version ${header.version}; this visualizer reads version ${SUPPORTED_VERSION}.`,
     )

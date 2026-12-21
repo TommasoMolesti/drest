@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{
     Applied, ClientId, Command, Context, Error, Message, Node, NodeId, RequestId, Response, Role,
-    Session, TimerId,
+    Session, SnapshotKind, TimerId,
 };
 
 use crate::checks::Safety;
@@ -226,6 +226,12 @@ pub struct Stats {
     /// Log entries applied whose operation had been applied already, so
     /// the client session kept it from taking effect again.
     pub duplicates_skipped: u64,
+    /// Snapshots nodes took of their own state.
+    pub snapshots_taken: u64,
+    /// Snapshots followers installed from the leader.
+    pub snapshots_installed: u64,
+    /// Node starts and restarts that began from a saved snapshot.
+    pub starts_from_snapshot: u64,
     /// Operations answered after the client had timed out on them at least
     /// once and sent them again.
     pub answered_after_timeout: u64,
@@ -341,6 +347,7 @@ enum Action<M> {
     Respond(RequestId, Result<Response, Error>),
     RoleChanged(Role, u64),
     Applied(Applied),
+    Snapshot(drest_core::Snapshot),
 }
 
 struct Ctx<'a, M> {
@@ -386,6 +393,10 @@ impl<M: Message> Context<M> for Ctx<'_, M> {
 
     fn applied(&mut self, entry: Applied) {
         self.actions.push(Action::Applied(entry));
+    }
+
+    fn snapshot(&mut self, snapshot: drest_core::Snapshot) {
+        self.actions.push(Action::Snapshot(snapshot));
     }
 }
 
@@ -815,6 +826,30 @@ where
                 });
                 if let Some(violation) = self.safety.role_changed(self.now, from, role, term) {
                     self.report(violation);
+                }
+            }
+            Action::Snapshot(snapshot) => {
+                let drest_core::Snapshot { kind, index, term } = snapshot;
+                match kind {
+                    SnapshotKind::Taken => {
+                        self.stats.snapshots_taken += 1;
+                        self.record(Event::SnapshotTaken {
+                            node: from,
+                            index,
+                            term,
+                        });
+                    }
+                    SnapshotKind::Installed => {
+                        self.stats.snapshots_installed += 1;
+                        self.record(Event::SnapshotInstalled {
+                            node: from,
+                            index,
+                            term,
+                        });
+                    }
+                    // Not a trace event: the trace shows the restart, and
+                    // the node's first applied entry after it.
+                    SnapshotKind::Loaded => self.stats.starts_from_snapshot += 1,
                 }
             }
             Action::Applied(entry) => {

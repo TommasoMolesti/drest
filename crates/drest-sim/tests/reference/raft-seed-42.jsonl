@@ -1,4 +1,4 @@
-{"format":"drest-trace","version":2,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
+{"format":"drest-trace","version":3,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
 {"t":0,"kind":"node_started","node":1}
 {"t":0,"kind":"role_changed","node":1,"role":"follower","term":0}
 {"t":0,"kind":"node_started","node":2}
