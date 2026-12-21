@@ -328,3 +328,49 @@ fn the_protocol_is_chosen_by_name() {
     assert_eq!(header["protocol"], "naive");
     assert_eq!(header["version"], 2);
 }
+
+/// A node that, every time it starts, rebuilds its state by applying the
+/// same first log entry again, as a Raft node without snapshots does.
+struct Replayer;
+
+impl Node for Replayer {
+    type Message = Never;
+
+    fn on_start<C: Context<Never>>(&mut self, ctx: &mut C) {
+        let put = Command::Put {
+            key: b"x".to_vec(),
+            value: b"1".to_vec(),
+        };
+        ctx.applied(Applied {
+            index: 1,
+            term: 1,
+            operation: Some((Session { client: 1, seq: 1 }, put)),
+            effective: true,
+        });
+    }
+
+    fn on_message<C: Context<Never>>(&mut self, _ctx: &mut C, _from: NodeId, _message: Never) {}
+
+    fn on_timer<C: Context<Never>>(&mut self, _ctx: &mut C, _timer: TimerId) {}
+
+    fn on_request<C: Context<Never>>(
+        &mut self,
+        ctx: &mut C,
+        request: RequestId,
+        _session: Session,
+        _command: Command,
+    ) {
+        ctx.respond(request, Err(Error::EmptyKey));
+    }
+}
+
+#[test]
+fn a_node_that_restarts_may_apply_its_log_again() {
+    let mut restarts = 0;
+    for seed in 0..20 {
+        let report = run(&Config::new(seed), |_, _| Replayer);
+        assert_eq!(report.violations, [], "seed {seed}");
+        restarts += report.stats.restarts;
+    }
+    assert!(restarts > 0, "no node restarted");
+}
