@@ -25,7 +25,7 @@ Not every node may take over. **Raft**, seed **1**. Go to 3428 ms.
 
 | Time | What happens |
 | --- | --- |
-| 3428 ms | Node 2 loses power. It had applied entry 89. |
+| 3428 ms | Node 2 loses power. A moment before, it had applied entry 89. |
 | 3489 and 3521 ms | Node 1, the leader, confirms two more writes, stored on nodes 1 and 3 only. |
 | 3541 ms | Node 1 loses power too. Only node 3 is left, and nothing can be confirmed. |
 | 3583 ms | Node 2 comes back, without those two writes. |
@@ -64,7 +64,7 @@ The term number settles the rest: **whoever sees a higher term steps down.** No 
 
 A shorter wait means a faster recovery but more false alarms. Drest uses the range suggested in the Raft paper.
 
-**Why the empty entry?** A new leader may hold entries of an older term, and it cannot be sure they are committed just by counting copies: there is a rare case in which such an entry is on a majority and can still be replaced. So a leader counts copies only for entries of *its own* term, and older ones are committed along with them. Writing one empty entry at once means it does not have to wait for a client to do it.
+**Why the empty entry?** A new leader may hold entries of an older term, and it cannot be sure they are committed just by counting copies: there is a rare case in which such an entry is on a majority and can still be replaced. So a leader counts copies only for entries of *its own* term, and older ones are committed along with them. Writing one empty entry at once means it does not have to wait for a client to do it. You saw this at 5245 ms in experiment 1: node 1 applied entry 143, left over from term 7, together with its own entry 144 of term 8.
 
 ## Check yourself
 

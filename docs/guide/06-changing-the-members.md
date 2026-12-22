@@ -27,9 +27,9 @@ Same run. Go to 6859 ms. Node 6 leads, and node 1 is down.
 
 | Time | What happens |
 | --- | --- |
-| 6859 ms | Node 6 writes an entry that removes *itself*. From here on it does not count its own vote. |
+| 6859 ms | Node 6 writes an entry that removes *itself*. The page calls it `leader, leaving`. From here on it does not count itself. |
 | 6879 ms | The others have the entry, so it is committed. Node 6 steps down. |
-| 6924 ms | Node 6 stops, for good. Its place fades. |
+| 6924 ms | Node 6 stops, for good. Only its outline is left. |
 | 7061 and 7068 ms | Nodes 5 and 2 stand almost together. With 4 voters, 3 votes are needed. Node 7 votes for node 5, so each has too few: **nobody wins**. |
 | 7265 ms | After another random wait, node 2 tries again. Node 1 is back by now. |
 | 7278 ms | Node 2 leads. |
@@ -37,6 +37,8 @@ Same run. Go to 6859 ms. Node 6 leads, and node 1 is down.
 That is a **split vote**, which the random waits make rare but not impossible. It costs time, never safety.
 
 At 8231 ms the cluster is back to 3 voters.
+
+(Curious? At 5628 ms you can see a different case. Node 3 is an `old leader`, cut off by a split. The others removed it, and it does not know.)
 
 ## The idea
 
@@ -55,7 +57,7 @@ Jump from 3 to 5 at once, and it fails: 2 of the old 3, and 3 of the new 5, can 
 | **A removed node's number is never used again** | No node returns having forgotten its vote | A machine that comes back needs a new number |
 | 3 to 5 voters | At least one failure is always survived | No larger clusters |
 
-The third line is worth a story. The first version allowed a removed node to return with the same number and an empty disk. The reviewer agent built a case in which it voted twice in the same term, because it had forgotten its first vote, and two leaders were elected. The maintainer decided for new numbers. It is in the [agent log](../agent-log.md).
+The third line is worth a story. The first version allowed a removed node to return with the same number and an empty disk. That was what the spec said, and the spec was wrong. The node had forgotten its votes and its log, while a member that had missed its removal still counted on it. The reviewer agent wrote a test with random faults and found runs that broke the rules: two leaders could both confirm writes. The maintainer decided for new numbers. It is in the [agent log](../agent-log.md).
 
 ## Check yourself
 

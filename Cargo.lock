@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "drest-cli"
-version = "0.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "drest-core",
  "drest-storage",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "drest-core"
-version = "0.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "drest-storage",
  "proptest",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "drest-raft"
-version = "0.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "crc32fast",
  "drest-core",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "drest-sim"
-version = "0.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "drest-core",
  "drest-raft",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "drest-storage"
-version = "0.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "crc32fast",
  "proptest",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "drest-wasm"
-version = "0.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "drest-sim",
  "wasm-bindgen",

@@ -12,10 +12,10 @@ A second problem hides behind the first. The log grows with every write, forever
 
 | Time | What happens |
 | --- | --- |
-| 3095 ms | Node 1 loses power. It had applied entry 94. |
+| 3095 ms | Node 1 loses power. A moment before, it had applied entry 94. |
 | 3388 and 3445 ms | Nodes 2 and 3 reach entry 100. Each **takes a snapshot** and removes entries 1 to 100 from its log. |
 | 3885 ms | Node 1 comes back. It shows `applied 0`: what it had in memory is gone. |
-| 3886 ms | The leader wants to send it entry 95, but no longer has it. It sends `InstallSnapshot` instead. |
+| 3886 ms | The leader wants to send it the entries it lacks, but no longer has them all. It sends `InstallSnapshot` instead. |
 | 3891 ms | Node 1 **installs the snapshot**: `applied 100`, in one step. |
 | 3901 ms | It applies entries 101 to 104 from the log. It has caught up. |
 
