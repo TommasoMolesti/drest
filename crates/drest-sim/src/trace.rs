@@ -1,4 +1,4 @@
-//! Writes runs in the trace format, version 2 (`docs/trace-format.md`).
+//! Writes runs in the trace format, version 3 (`docs/trace-format.md`).
 
 use drest_core::NodeId;
 use serde::Serialize;
