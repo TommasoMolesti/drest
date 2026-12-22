@@ -145,6 +145,18 @@ Without snapshots the log would grow forever. After applying every 100th entry, 
 
 A follower that needs entries the leader has already removed gets the leader's whole snapshot, in one `InstallSnapshot` message.
 
+### Changing the members
+
+Nodes can be added to a cluster and removed from it, one at a time, while it works. Spec: [milestone 5b](milestones/m5b-membership-changes.md). The protocol can do this, but nothing uses it yet: in the simulator the members are still fixed.
+
+**The configuration** lists the members: the **voters**, which count for majorities, and the **learners**, which only receive the log. It travels in the log as an entry of its own. A node uses the latest configuration in its log as soon as it holds it, committed or not; if that entry is removed, the previous configuration is back. The first nodes of a cluster write the initial configuration to their disk. A node that joins later starts with an empty disk and no configuration, and waits for the leader.
+
+- **Adding a node** takes two entries. The first makes it a learner. Once it holds everything that was committed when it was added, the second makes it a voter. Without the first step, an empty node would count for majorities while it cannot help yet.
+- **Removing a node** takes one entry. A leader that removes itself leads until that entry is committed, without counting itself, then steps down, and the others elect a new leader.
+- **One change at a time.** With one node of difference, any majority of the old members and any majority of the new ones share a node, so there can never be two leaders in a term. The leader answers **busy** while a change is not committed, and until it has committed an entry of its own term: before that, it may not know of a change made by an earlier leader.
+- **Between 3 and 5 voters.** The leader refuses a change that would leave fewer or more.
+- **Votes are ignored while the leader works.** A removed node may not know it was removed, and it hears nothing any more, so it could keep asking for votes and disturb the cluster. A leader, and a node that heard from its leader less than 150 ms ago, do not react to requests for votes.
+
 ### What is on disk, and what is not
 
 | On disk | Only in memory |
@@ -226,8 +238,8 @@ Every record has the same 12-byte header as the LSM-tree's log (payload length, 
 
 | File | Content |
 | --- | --- |
-| `raft.log` | Changes in order: `Vote` (term and vote), `Append` (one entry), `Truncate` (remove entries from an index on), `Base` (the log starts after this index, which a snapshot covers). |
-| `raft.snapshot` | One record: index, term, all keys and values, all client sessions. |
+| `raft.log` | Changes in order: `Initial` (the members the cluster starts with), `Vote` (term and vote), `Append` (one entry), `Truncate` (remove entries from an index on), `Base` (the log starts after this index, which a snapshot covers). |
+| `raft.snapshot` | One record: index, term, all keys and values, all client sessions, the configuration as of its last entry. |
 
 ### Replacing a file safely
 
@@ -237,7 +249,8 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 
 - The cluster exists only in the simulator.
 - Each Raft node keeps all its data in memory, and a snapshot is written and sent whole, whatever its size.
-- The members of a cluster are fixed for a run. [Milestone 5b](milestones/m5b-membership-changes.md) changes this.
+- The members of a cluster are fixed for a run of the simulator: Raft can change them, but the simulator does not ask it to yet ([milestone 5b](milestones/m5b-membership-changes.md), part 2).
+- A Raft log or snapshot written before membership changes has no configuration and cannot be used any more.
 - Client sessions are never deleted.
 - Damage to the payload of the very last record of `raft.log`, or records at its end overwritten with zeros, look the same as an interrupted write, so they are dropped without an error. The LSM-tree's log has the same limit.
 - After a power failure, a node can refuse to start, without losing data, if the file system leaves the first bytes of an interrupted write followed by zeros. Both logs recognize zeros only when they begin where a record would. The simulated disk never leaves zeros.
@@ -252,10 +265,12 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 | **Bloom filter** | A small summary of a set of keys. It can say "certainly not here" or "maybe here". |
 | **Committed** | Stored by a majority, and so permanent. |
 | **Compaction** | Merging SSTables into one, dropping old values. |
+| **Configuration** | The members of the cluster: which nodes are voters and which are learners. |
 | **Consensus** | Several computers agreeing on something although some may fail. |
 | **CRC32** | A checksum: a short number computed from data, used to notice damage. |
 | **Heartbeat** | A message by which the leader shows it is alive. |
 | **Index** | An entry's position in the log, from 1. |
+| **Learner** | A member that receives the log but does not vote or count for majorities, while it catches up. |
 | **Linearizable** | Behaving, to every client, like a single copy that handles one operation at a time. |
 | **LSM-tree** | Log-structured merge-tree: storage that collects writes in memory and writes them out as sorted files, merged later. |
 | **Majority**, or quorum | More than half of the nodes: 2 of 3, 3 of 5. |
@@ -272,6 +287,7 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 | **Term** | A numbered period of Raft with at most one leader. |
 | **Tombstone** | A marker that says a key was deleted. |
 | **Trace** | The record of everything that happened in a simulated run. |
+| **Voter** | A member that votes and counts for majorities. |
 | **Write-ahead log** | A file where each change is saved before it is carried out, so it can be repeated after a crash. |
 
 ## Further reading

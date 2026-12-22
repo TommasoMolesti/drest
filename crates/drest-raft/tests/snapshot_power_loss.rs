@@ -7,21 +7,19 @@
 //!
 //! These tests are owned by the maintainer (ADR 2); do not weaken them.
 
-use drest_core::{Command, Response, Session};
+use drest_core::{Command, Configuration, Response, Session};
 use drest_raft::log::{DurableState, Entry, SavedResult, Snapshot};
 use drest_storage::MemDisk;
 
 fn entry(term: u64, seq: u64) -> Entry {
-    Entry {
+    Entry::operation(
         term,
-        operation: Some((
-            Session { client: 1, seq },
-            Command::Put {
-                key: b"k".to_vec(),
-                value: seq.to_string().into_bytes(),
-            },
-        )),
-    }
+        Session { client: 1, seq },
+        Command::Put {
+            key: b"k".to_vec(),
+            value: seq.to_string().into_bytes(),
+        },
+    )
 }
 
 fn snapshot(index: u64, term: u64) -> Snapshot {
@@ -30,6 +28,7 @@ fn snapshot(index: u64, term: u64) -> Snapshot {
         term,
         data: vec![(b"k".to_vec(), index.to_string().into_bytes())],
         sessions: vec![(1, index, SavedResult::Ok(Response::Ok))],
+        configuration: Configuration::of_voters([1, 2, 3]),
     }
 }
 

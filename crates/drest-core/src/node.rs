@@ -5,6 +5,7 @@
 //! simulator provides one context; a real network runtime can provide
 //! another without changing protocol code.
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,40 @@ pub struct Session {
     pub client: ClientId,
     /// The operation's number among that client's operations.
     pub seq: u64,
+}
+
+/// The members of a cluster.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Configuration {
+    /// The nodes that vote and count for majorities.
+    pub voters: BTreeSet<NodeId>,
+    /// The nodes that receive the log but neither vote nor count, while
+    /// they catch up.
+    pub learners: BTreeSet<NodeId>,
+}
+
+impl Configuration {
+    /// A configuration of `voters`, with no learners.
+    pub fn of_voters(voters: impl IntoIterator<Item = NodeId>) -> Self {
+        Self {
+            voters: voters.into_iter().collect(),
+            learners: BTreeSet::new(),
+        }
+    }
+
+    /// Whether `node` is a voter or a learner.
+    pub fn contains(&self, node: NodeId) -> bool {
+        self.voters.contains(&node) || self.learners.contains(&node)
+    }
+}
+
+/// A change of the cluster's members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipChange {
+    /// Make a node, started with an empty disk, a voter.
+    Add(NodeId),
+    /// Remove a voter or a learner.
+    Remove(NodeId),
 }
 
 /// The role of a node in a protocol with a leader, such as Raft.
@@ -178,4 +213,16 @@ pub trait Node {
         session: Session,
         command: Command,
     );
+
+    /// Someone asks for a change of the cluster's members. The node answers
+    /// with [`Context::respond`]: [`Response::Ok`] once the change is
+    /// complete, or an error. A protocol whose members are fixed never
+    /// answers, which is the default.
+    fn on_membership_change<C: Context<Self::Message>>(
+        &mut self,
+        _ctx: &mut C,
+        _request: RequestId,
+        _change: MembershipChange,
+    ) {
+    }
 }

@@ -48,7 +48,8 @@ pub fn run_raft(config: &Config) -> Report {
         ..config.clone()
     };
     run(&config, |_, disk| {
-        drest_raft::RaftNode::open(disk).expect("a simulated disk always opens")
+        drest_raft::RaftNode::bootstrap(disk, 1..=config.nodes)
+            .expect("a simulated disk always opens")
     })
 }
 

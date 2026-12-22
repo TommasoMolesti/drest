@@ -98,7 +98,7 @@ fn without_faults_no_log_holds_more_than_300_entries() {
             config.nodes = nodes;
             let longest = Rc::new(Cell::new(0));
             let report = run(&config, |_, disk| Measured {
-                node: RaftNode::open(disk).unwrap(),
+                node: RaftNode::bootstrap(disk, 1..=nodes).unwrap(),
                 longest: Rc::clone(&longest),
             });
             assert_eq!(report.violations, [], "{nodes} nodes, seed {seed}");
