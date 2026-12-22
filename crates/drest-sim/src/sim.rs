@@ -1105,7 +1105,11 @@ where
             }
             Action::Configuration(event, index, configuration) => {
                 let used = self.safety.configuration(from).cloned().unwrap_or_default();
-                if event != ConfigurationEvent::Committed && used != configuration {
+                let in_use = !matches!(
+                    event,
+                    ConfigurationEvent::Committed | ConfigurationEvent::Saved
+                );
+                if in_use && used != configuration {
                     self.record(Event::ConfigurationChanged {
                         node: from,
                         index,

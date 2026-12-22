@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-22: a check of the members that did not look everywhere
+
+- **What went wrong:** in #45 the author agent added a check on the members nodes use, and it skipped two cases. Raft reported the members of a leader's snapshot only when they differed from those the node used, so a snapshot that wrongly held the old ones went unseen. And an empty configuration, allowed because a node that joins knows no members, was accepted from any node, so a voter could forget them all. The check also took its limits, 3 and 5 voters, from the code it judges.
+- **How it was caught:** review of #45 by the reviewer agent, which put in one bug for each case. With faults, 199 of 729 affected runs reported nothing in the first case, and 627 of 721 in the second. The author's 18 bugs did not include either.
+- **Fix:** #45 checks every snapshot a node saves or installs, accepts an empty configuration only from a node that joined and has not applied one yet, and states the limits itself.
+- **Rule changed:** none. Lesson: when a check makes an exception, put in a bug that hides behind the exception.
+
 ## 2026-12-22: removed nodes that come back, and snapshots without members
 
 - **What went wrong:** in #43 the author agent implemented the spec of milestone 5b as written: a removed node could be added again with the same id and an empty disk. It had forgotten its votes and its log, but a member that missed its removal still counted it. With a network split, two leaders could both acknowledge writes, or an old leader could serve a stale read. The spec was wrong too: an agent had drafted it. Separately, a node that had just joined could save a snapshot with no members, and pass it on once it led.

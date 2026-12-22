@@ -78,7 +78,11 @@ pub enum ConfigurationEvent {
     Adopted,
     /// The node goes back to it because a later one left the log.
     Reverted,
-    /// The node starts using it because it came with the leader's snapshot.
+    /// A snapshot that the node just saved holds it, its own or the
+    /// leader's. This alone does not change the one the node uses.
+    Saved,
+    /// The node uses the one that came with the leader's snapshot, which may
+    /// be equal to the one it used before.
     Installed,
     /// The node applied its entry: it is committed.
     Committed,

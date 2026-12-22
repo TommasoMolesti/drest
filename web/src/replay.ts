@@ -216,6 +216,9 @@ export function describe(event: TraceEvent): string {
     case 'snapshot_installed':
       return `node ${event.node} installed the leader's snapshot up to entry ${event.index} (term ${event.term})`
     case 'configuration_changed': {
+      if (event.voters.length === 0) {
+        return `node ${event.node} does not know the members`
+      }
       const learners = event.learners.length === 0 ? '' : `, learners ${event.learners.join(', ')}`
       return `node ${event.node} uses voters ${event.voters.join(', ')}${learners}`
     }

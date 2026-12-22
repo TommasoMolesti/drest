@@ -272,6 +272,21 @@ fn a_learner_does_not_count_for_majorities() {
 }
 
 #[test]
+fn a_learner_that_does_not_answer_holds_nothing_up() {
+    let mut c = Cluster::new(3);
+    // Node 4 was never started, and node 3 is down: two of three voters are
+    // left, which is a majority. Two of four members would not be.
+    c.ask(1, 50, ADD_4);
+    c.settle();
+    assert_eq!(c.members(1), (vec![1, 2, 3], vec![4]));
+    c.cut_off.insert(3);
+    let before = c.node(1).last_applied();
+    c.put(1);
+    c.settle();
+    assert_eq!(c.node(1).last_applied(), before + 1);
+}
+
+#[test]
 fn a_node_that_joins_waits_and_never_starts_an_election() {
     let mut c = Cluster::new(3);
     c.join(4);

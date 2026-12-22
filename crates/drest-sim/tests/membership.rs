@@ -201,6 +201,10 @@ fn traces_show_who_joins_and_who_leaves() {
                 "node_removed" => assert!(removed.insert(node), "seed {seed}: {event}"),
                 "configuration_changed" => {
                     let all = [&event["voters"], &event["learners"]];
+                    // A node that joins learns the members from the log.
+                    let from_the_start =
+                        event["index"] == 0 && !all[0].as_array().unwrap().is_empty();
+                    assert!(node <= 3 || !from_the_start, "seed {seed}: {event}");
                     for member in all.iter().flat_map(|ids| ids.as_array().unwrap()) {
                         // The first three all start at time 0, one by one.
                         let member = member.as_u64().unwrap();

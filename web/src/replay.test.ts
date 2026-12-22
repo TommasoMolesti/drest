@@ -215,15 +215,17 @@ describe('membership events', () => {
       { t: 0, kind: 'node_started', node: 1 },
       { t: 1, kind: 'configuration_changed', node: 1, index: 0, voters: [1, 2, 3], learners: [] },
       { t: 2, kind: 'configuration_changed', node: 1, index: 5, voters: [1, 2, 3], learners: [4] },
-      { t: 3, kind: 'node_removed', node: 1 },
+      { t: 3, kind: 'configuration_changed', node: 1, index: 0, voters: [], learners: [] },
+      { t: 4, kind: 'node_removed', node: 1 },
     )
     expect(parsed.events.slice(1).map(describeEvent)).toEqual([
       'node 1 uses voters 1, 2, 3',
       'node 1 uses voters 1, 2, 3, learners 4',
+      'node 1 does not know the members',
       'node 1 left the cluster and stopped',
     ])
     expect(snapshotAt(parsed, 2).nodes[0].up).toBe(true)
-    expect(snapshotAt(parsed, 3).nodes[0].up).toBe(false)
+    expect(snapshotAt(parsed, 4).nodes[0].up).toBe(false)
   })
 })
 

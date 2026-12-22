@@ -325,6 +325,13 @@ impl<D: Disk> RaftNode<D> {
             index: self.last_applied,
             term,
         });
+        self.report_saved(ctx);
+    }
+
+    /// Reports the configuration in the snapshot just saved.
+    fn report_saved<C: Context<RaftMessage>>(&self, ctx: &mut C) {
+        let saved = self.state.snapshot().expect("a snapshot was just saved");
+        ctx.configuration(ConfigurationEvent::Saved, saved.index, &saved.configuration);
     }
 
     /// The highest value that a majority of the voters has reached. `mine`
@@ -854,7 +861,6 @@ impl<D: Disk> RaftNode<D> {
         if index > self.last_applied {
             let (machine, sessions) = restore(&snapshot);
             let snapshot_term = snapshot.term;
-            let used = self.configuration().clone();
             self.state
                 .save_snapshot(snapshot)
                 .expect("the snapshot could not be written to disk");
@@ -867,10 +873,11 @@ impl<D: Disk> RaftNode<D> {
                 index,
                 term: snapshot_term,
             });
-            // Unchanged if the log goes on after the snapshot.
-            if *self.configuration() != used {
-                let (index, configuration) = self.state.configuration_entry_at(index);
-                ctx.configuration(ConfigurationEvent::Installed, index, configuration);
+            self.report_saved(ctx);
+            // If the log goes on after the snapshot with a later
+            // configuration, the node still uses that one.
+            if self.state.configuration_index() == index {
+                ctx.configuration(ConfigurationEvent::Installed, index, self.configuration());
             }
         }
         ctx.send(

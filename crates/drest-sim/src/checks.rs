@@ -12,17 +12,22 @@
 //!   operations that count as applied are those the snapshot covers.
 //! - **One change of members at a time:** each configuration a node starts
 //!   to use has 3 to 5 voters and differs from the one it used before by a
-//!   single node. A snapshot may skip several changes at once: the one it
-//!   brings must be the one committed as of its last entry. No two nodes
+//!   single node. A snapshot may skip several changes at once, but every
+//!   snapshot a node saves must hold the configuration committed as of its
+//!   last entry. Only a node that joined, and has not applied a
+//!   configuration yet, may not know the members. No two nodes
 //!   apply different configurations at one index, and a node that restarts
 //!   still uses the configuration it used before.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{Applied, Command, Configuration, ConfigurationEvent, NodeId, Role, Session};
-use drest_raft::{MAX_VOTERS, MIN_VOTERS};
 
 use crate::history::Violation;
+
+/// How many voters a configuration may have, as the milestone says. Not
+/// taken from the Raft code, which this judges.
+const VOTERS: std::ops::RangeInclusive<usize> = 3..=5;
 
 /// The first entry applied at one index, which every later one must match.
 #[derive(Debug, Clone)]
@@ -47,6 +52,9 @@ pub struct Safety {
     effective_at: BTreeMap<u64, Session>,
     /// For each node, the configuration it uses.
     used: BTreeMap<NodeId, Configuration>,
+    /// The nodes that must know the members: those the cluster started with,
+    /// and those that applied a configuration or installed a snapshot.
+    informed: BTreeSet<NodeId>,
     /// The committed configurations, by the index of their entry. The one
     /// the cluster starts with is at 0.
     committed: BTreeMap<u64, Configuration>,
@@ -137,7 +145,17 @@ impl Safety {
             })
         };
         let new = members_text(configuration);
+        if event == ConfigurationEvent::Saved {
+            return if self.is_committed(index, configuration) {
+                None
+            } else {
+                violation(format!(
+                    "wrong members in a snapshot: node {node} saved {new} at index {index}"
+                ))
+            };
+        }
         if event == ConfigurationEvent::Committed {
+            self.informed.insert(node);
             let first = self
                 .committed
                 .entry(index)
@@ -154,6 +172,11 @@ impl Safety {
         // An empty configuration means that the node does not know the
         // members, or did not until now.
         let empty = Configuration::default();
+        if *configuration == empty && self.informed.contains(&node) {
+            return violation(format!(
+                "members forgotten: node {node} no longer knows any"
+            ));
+        }
         let before = self.used.insert(node, configuration.clone());
         match event {
             ConfigurationEvent::Started => {
@@ -166,6 +189,7 @@ impl Safety {
                     ));
                 }
                 if index == 0 && *configuration != empty {
+                    self.informed.insert(node);
                     self.committed
                         .entry(0)
                         .or_insert_with(|| configuration.clone());
@@ -173,8 +197,8 @@ impl Safety {
                 return None;
             }
             ConfigurationEvent::Installed => {
-                let committed = self.committed.range(..=index).next_back();
-                if committed.is_none_or(|(_, committed)| committed != configuration) {
+                self.informed.insert(node);
+                if !self.is_committed(index, configuration) {
                     return violation(format!(
                         "wrong members in a snapshot: node {node} installed {new} at index {index}"
                     ));
@@ -193,12 +217,17 @@ impl Safety {
                 }
             }
         }
-        if *configuration != empty
-            && !(MIN_VOTERS..=MAX_VOTERS).contains(&configuration.voters.len())
-        {
+        if *configuration != empty && !VOTERS.contains(&configuration.voters.len()) {
             return violation(format!("wrong number of voters: node {node} uses {new}"));
         }
         None
+    }
+
+    /// Whether `configuration` is the one committed as of the entry at
+    /// `index`.
+    fn is_committed(&self, index: u64, configuration: &Configuration) -> bool {
+        let committed = self.committed.range(..=index).next_back();
+        committed.is_some_and(|(_, committed)| committed == configuration)
     }
 
     fn same_entry_everywhere(
@@ -423,7 +452,7 @@ mod tests {
 
     #[test]
     fn one_change_of_members_at_a_time_is_fine() {
-        use ConfigurationEvent::{Adopted, Committed, Installed, Reverted, Started};
+        use ConfigurationEvent::{Adopted, Committed, Installed, Reverted, Saved, Started};
         let mut s = Safety::new();
         let steps = [
             (1, Started, 0, members(&[1, 2, 3], &[])),
@@ -440,7 +469,10 @@ mod tests {
             (4, Adopted, 5, members(&[1, 2, 3], &[4])),
             (4, Reverted, 0, members(&[], &[])),
             (2, Started, 0, members(&[1, 2, 3], &[])),
+            (2, Saved, 8, members(&[1, 2, 3, 4], &[])),
             (2, Installed, 8, members(&[1, 2, 3, 4], &[])),
+            // A snapshot that ends before the change node 1 uses.
+            (1, Saved, 6, members(&[1, 2, 3], &[4])),
         ];
         for (node, event, index, members) in steps {
             let violation = s.configuration_event(1, node, event, index, &members);
@@ -469,20 +501,52 @@ mod tests {
 
     #[test]
     fn members_forgotten_in_a_restart_are_caught() {
-        for next in [members(&[], &[]), members(&[1, 2, 3, 4], &[])] {
-            let found = after_start(ConfigurationEvent::Started, 0, next).expect("forgotten");
-            assert!(found.starts_with("members lost in a restart"), "{found}");
+        let next = members(&[1, 2, 3, 4], &[]);
+        let found = after_start(ConfigurationEvent::Started, 0, next).expect("forgotten");
+        assert!(found.starts_with("members lost in a restart"), "{found}");
+    }
+
+    #[test]
+    fn a_node_that_knew_the_members_may_not_forget_them() {
+        use ConfigurationEvent::{Adopted, Committed, Installed, Reverted, Started};
+        let nobody = members(&[], &[]);
+        for event in [Started, Reverted, Adopted, Installed] {
+            let found = after_start(event, 0, nobody.clone()).expect("forgotten");
+            assert!(found.starts_with("members forgotten"), "{event:?}: {found}");
         }
+        // A node that joined knows them for good once it applied them.
+        let mut s = Safety::new();
+        let learner = members(&[1, 2, 3], &[4]);
+        assert_eq!(s.configuration_event(1, 4, Started, 0, &nobody), None);
+        assert_eq!(s.configuration_event(2, 4, Adopted, 5, &learner), None);
+        assert_eq!(s.configuration_event(3, 4, Reverted, 0, &nobody), None);
+        assert_eq!(s.configuration_event(4, 4, Adopted, 5, &learner), None);
+        assert_eq!(s.configuration_event(5, 4, Committed, 5, &learner), None);
+        assert!(s.configuration_event(6, 4, Reverted, 0, &nobody).is_some());
     }
 
     #[test]
     fn a_snapshot_with_the_wrong_members_is_caught() {
-        let found = after_start(
-            ConfigurationEvent::Installed,
-            100,
-            members(&[1, 2, 3, 4], &[]),
-        );
-        assert!(found.is_some_and(|f| f.starts_with("wrong members in a snapshot")));
+        for event in [ConfigurationEvent::Installed, ConfigurationEvent::Saved] {
+            let found = after_start(event, 100, members(&[1, 2, 3, 4], &[]));
+            assert!(found.is_some_and(|f| f.starts_with("wrong members in a snapshot")));
+        }
+    }
+
+    #[test]
+    fn a_snapshot_that_misses_a_change_is_caught() {
+        use ConfigurationEvent::{Committed, Installed, Saved, Started};
+        for event in [Saved, Installed] {
+            let mut s = Safety::new();
+            let three = members(&[1, 2, 3], &[]);
+            for node in [1, 2] {
+                assert_eq!(s.configuration_event(0, node, Started, 0, &three), None);
+            }
+            let learner = members(&[1, 2, 3], &[4]);
+            assert_eq!(s.configuration_event(1, 1, Committed, 5, &learner), None);
+            // Node 2 already used these members, but by entry 100 they changed.
+            assert!(s.configuration_event(2, 2, event, 100, &three).is_some());
+        }
     }
 
     #[test]
