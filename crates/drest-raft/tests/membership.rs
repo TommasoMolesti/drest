@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use drest_core::{
-    Applied, Command, Configuration, Context, Error, MembershipChange, Node, NodeId, RequestId,
-    Response, Role, Session, TimerId,
+    Applied, Command, Configuration, ConfigurationEvent, Context, Error, MembershipChange, Node,
+    NodeId, RequestId, Response, Role, Session, TimerId,
 };
 use drest_raft::RaftMessage::{self, AppendEntries, AppendResponse, RequestVote, Vote};
 use drest_raft::log::{DurableState, Entry, Snapshot};
@@ -23,6 +23,10 @@ struct World {
     election: Option<TimerId>,
     heartbeat: Option<TimerId>,
     applied: Vec<u64>,
+    /// The last entry of each snapshot it took or installed.
+    snapshots: Vec<u64>,
+    /// The same, for each snapshot whose members it reported.
+    saved: Vec<u64>,
     responses: Vec<(RequestId, Result<Response, Error>)>,
 }
 
@@ -64,6 +68,14 @@ impl Context<RaftMessage> for World {
     fn role_changed(&mut self, _role: Role, _term: u64) {}
     fn applied(&mut self, entry: Applied) {
         self.applied.push(entry.index);
+    }
+    fn snapshot(&mut self, snapshot: drest_core::Snapshot) {
+        self.snapshots.push(snapshot.index);
+    }
+    fn configuration(&mut self, event: ConfigurationEvent, index: u64, _: &Configuration) {
+        if event == ConfigurationEvent::Saved {
+            self.saved.push(index);
+        }
     }
 }
 
@@ -717,6 +729,11 @@ fn a_snapshot_carries_the_members() {
     assert_eq!(c.change(1, MembershipChange::Add(5)), DONE);
     c.beat(1);
     assert_eq!(c.node(5).snapshot_index(), SNAPSHOT_INTERVAL, "installed");
+    // The simulator can check the members only in snapshots nodes report.
+    for (id, (_, world)) in &c.nodes {
+        assert_eq!(world.snapshots, [SNAPSHOT_INTERVAL], "node {id}");
+        assert_eq!(world.saved, world.snapshots, "node {id}");
+    }
     assert_eq!(c.members(5), (vec![1, 2, 3, 4, 5], vec![]));
     assert_eq!(c.node(5).last_applied(), c.node(1).last_applied());
 }
