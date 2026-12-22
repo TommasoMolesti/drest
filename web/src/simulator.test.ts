@@ -50,6 +50,15 @@ describe('simulator in WebAssembly', () => {
     expect(findBug(0, 50, 'raft')).toBeUndefined()
   })
 
+  it('adds and removes nodes when asked, with no violation, and only with Raft', () => {
+    const changing = simulate(17, 3, 3000, 'raft', true)
+    expect(changing).toBe(simulate(17, 3, 3000, 'raft', true))
+    expect(changing).not.toBe(simulate(17, 3, 3000, 'raft'))
+    expect(simulate(17, 3, 3000, 'raft', false)).toBe(simulate(17, 3, 3000, 'raft'))
+    expect(findBug(0, 20, 'raft', true)).toBeUndefined()
+    expect(() => simulate(17, 3, 3000, 'naive', true)).toThrow(/only Raft/)
+  })
+
   it('refuses an unknown protocol', () => {
     expect(() => simulate(1, 3, 1000, 'paxos')).toThrow(/unknown protocol/)
     expect(() => findBug(1, 1, 'paxos')).toThrow(/unknown protocol/)

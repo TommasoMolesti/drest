@@ -1,7 +1,7 @@
 {
   "name": "drest-visualizer",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-beta",
   "type": "module",
   "scripts": {
     "wasm": "wasm-pack build ../crates/drest-wasm --release --target web --out-dir ../../web/src/wasm --no-pack",

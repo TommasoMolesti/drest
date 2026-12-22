@@ -1,6 +1,6 @@
 # Milestone 5b: membership changes
 
-**Status:** approved on 2026-12-21. Changed on 2026-12-22: the id of a removed node is never used again (see [Removed nodes](#removed-nodes)), and oracle 3 says what it demands of a snapshot.
+**Status:** done on 2026-12-22. Approved on 2026-12-21; changed on 2026-12-22: the id of a removed node is never used again (see [Removed nodes](#removed-nodes)), and oracle 3 says what it demands of a snapshot.
 
 The second half of milestone 5 (split from 5a by the maintainer on 2026-12-21).
 
@@ -97,6 +97,6 @@ Three pull requests, each working on its own:
 
 ## Done when
 
-- [ ] The oracle above is implemented and passes in CI.
-- [ ] The demo works by hand in the visualizer.
-- [ ] The issues for this milestone are closed by pull requests that went through the review flow.
+- [x] The oracle above is implemented and passes in CI.
+- [x] The demo works by hand in the visualizer.
+- [x] The issues for this milestone are closed by pull requests that went through the review flow.
