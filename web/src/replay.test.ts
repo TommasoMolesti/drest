@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
   NOMINAL_TRIP_MS,
+  changesMembers,
   describe as describeEvent,
   endTime,
   eventTimes,
   hasRoles,
+  membership,
+  placesOf,
   separated,
   snapshotAt,
   violations,
+  visibleNodes,
 } from './replay'
 import { parseTrace, TraceError } from './trace'
 import electionTrace from '../public/traces/election.jsonl?raw'
@@ -66,9 +70,10 @@ describe('parseTrace', () => {
 describe('snapshotAt', () => {
   it('starts with every node down, as a follower in term 0', () => {
     const snapshot = snapshotAt(trace(), 0)
+    const unseen = { started: false, removed: false, members: null }
     expect(snapshot.nodes).toEqual([
-      { id: 1, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0 },
-      { id: 2, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0 },
+      { id: 1, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0, ...unseen },
+      { id: 2, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0, ...unseen },
     ])
   })
 
@@ -114,6 +119,9 @@ describe('snapshotAt', () => {
       term: 3,
       applied: 0,
       snapshot: 0,
+      started: true,
+      removed: false,
+      members: null,
     })
     expect(snapshotAt(parsed, 4).nodes[0].applied).toBe(1)
   })
@@ -266,5 +274,89 @@ describe('reference trace of the simulator, seed 42', () => {
     expect(crash).toBeDefined()
     const node = snapshotAt(parsed, crash!.t).nodes.find((n) => n.id === crash!.node)
     expect(node?.up).toBe(false)
+  })
+})
+
+describe('members of the cluster', () => {
+  const HEADER_5 = '{"format":"drest-trace","version":4,"nodes":[1,2,3,4,5],"seed":null,"protocol":"raft"}'
+  const start = (t: number, node: number) => ({ t, kind: 'node_started', node })
+  const uses = (t: number, node: number, index: number, voters: number[], learners: number[] = []) => ({
+    t, kind: 'configuration_changed', node, index, voters, learners,
+  })
+  const leads = (t: number, node: number, term: number) => ({ t, kind: 'role_changed', node, role: 'leader', term })
+  const run = (...events: object[]) =>
+    parseTrace([HEADER_5, ...events.map((event) => JSON.stringify(event))].join('\n'))
+
+  // Node 4 joins as a learner and gets a vote, node 1 leaves while it
+  // leads, node 5 takes its place.
+  const changing = run(
+    start(0, 1), uses(0, 1, 0, [1, 2, 3]),
+    start(0, 2), uses(0, 2, 0, [1, 2, 3]),
+    start(0, 3), uses(0, 3, 0, [1, 2, 3]),
+    leads(10, 1, 1),
+    start(20, 4),
+    uses(30, 1, 5, [1, 2, 3], [4]),
+    uses(40, 1, 9, [1, 2, 3, 4]),
+    uses(41, 2, 9, [1, 2, 3, 4]),
+    uses(50, 1, 12, [2, 3, 4]),
+    uses(51, 2, 12, [2, 3, 4]),
+    { t: 60, kind: 'node_removed', node: 1 },
+    leads(70, 2, 2),
+    start(80, 5),
+  )
+  const at = (time: number) => {
+    const snapshot = snapshotAt(changing, time)
+    return Object.fromEntries(
+      visibleNodes(snapshot, placesOf(changing), true).map((node) => [
+        node.id,
+        node.removed ? 'removed' : membership(snapshot.members, node.id),
+      ]),
+    )
+  }
+
+  it('follow the latest leader: outside, learner, voter, and out again', () => {
+    expect(at(5)).toEqual({ 1: 'voter', 2: 'voter', 3: 'voter' })
+    expect(at(20)).toEqual({ 1: 'voter', 2: 'voter', 3: 'voter', 4: 'outside' })
+    expect(at(30)).toEqual({ 1: 'voter', 2: 'voter', 3: 'voter', 4: 'learner' })
+    expect(at(40)).toEqual({ 1: 'voter', 2: 'voter', 3: 'voter', 4: 'voter' })
+    expect(at(50)).toEqual({ 1: 'outside', 2: 'voter', 3: 'voter', 4: 'voter' })
+  })
+
+  it('show a removed node until another one takes its place', () => {
+    expect(at(60)).toEqual({ 1: 'removed', 2: 'voter', 3: 'voter', 4: 'voter' })
+    expect(at(80)).toEqual({ 2: 'voter', 3: 'voter', 4: 'voter', 5: 'outside' })
+    expect(placesOf(changing)).toEqual({ size: 4, of: new Map([[1, 0], [2, 1], [3, 2], [4, 3], [5, 0]]) })
+  })
+
+  it('ignore a leader of an older term, which may have members nobody else uses', () => {
+    const split = run(
+      uses(0, 1, 0, [1, 2, 3]),
+      uses(0, 2, 0, [1, 2, 3]),
+      leads(10, 1, 1),
+      leads(20, 2, 2),
+      uses(30, 1, 7, [1, 2, 3], [4]),
+    )
+    expect(snapshotAt(split, 30).members).toEqual({ voters: [1, 2, 3], learners: [] })
+  })
+
+  it('go back when a change leaves the leader\'s log', () => {
+    const undone = run(
+      uses(0, 1, 0, [1, 2, 3]),
+      leads(10, 1, 1),
+      uses(20, 1, 7, [1, 2, 3], [4]),
+      uses(30, 1, 0, [1, 2, 3]),
+    )
+    expect(snapshotAt(undone, 25).members).toEqual({ voters: [1, 2, 3], learners: [4] })
+    expect(snapshotAt(undone, 30).members).toEqual({ voters: [1, 2, 3], learners: [] })
+  })
+
+  it('leave traces with fixed members as they were', () => {
+    const fixed = trace({ t: 0, kind: 'node_started', node: 1 })
+    expect(changesMembers(fixed)).toBe(false)
+    expect(placesOf(fixed)).toEqual({ size: 2, of: new Map([[1, 0], [2, 1]]) })
+    const snapshot = snapshotAt(fixed, 0)
+    expect(snapshot.members).toBeNull()
+    expect(visibleNodes(snapshot, placesOf(fixed), false)).toHaveLength(2)
+    expect(membership(null, 1)).toBe('voter')
   })
 })

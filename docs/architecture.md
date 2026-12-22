@@ -220,7 +220,7 @@ The rules that keep runs reproducible (no real clock, no system randomness, no t
 
 ## The visualizer
 
-`drest-wasm` compiles the simulator to WebAssembly. The page asks it to run a seed, gets back a **trace**, a text file with one event per line ([format](trace-format.md)), and replays it. The page contains no simulation logic, so what you see is what the Rust code did. How to run it: [`web/README.md`](../web/README.md).
+`drest-wasm` compiles the simulator to WebAssembly. The page asks it to run a seed, gets back a **trace**, a text file with one event per line ([format](trace-format.md)), and replays it. The page contains no simulation logic, so what you see is what the Rust code did. With **Nodes join and leave**, the members on the page are those the latest leader uses; other nodes may still use older ones. How to run it: [`web/README.md`](../web/README.md).
 
 ## File formats
 
@@ -253,7 +253,6 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 
 - The cluster exists only in the simulator.
 - Each Raft node keeps all its data in memory, and a snapshot is written and sent whole, whatever its size.
-- The visualizer does not offer runs with membership changes yet ([milestone 5b](milestones/m5b-membership-changes.md), part 3).
 - A Raft log or snapshot written before membership changes has no configuration and cannot be used any more.
 - Client sessions are never deleted.
 - Damage to the payload of the very last record of `raft.log`, or records at its end overwritten with zeros, look the same as an interrupted write, so they are dropped without an error. The LSM-tree's log has the same limit.

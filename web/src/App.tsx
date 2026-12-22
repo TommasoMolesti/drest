@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { ClusterView } from './ClusterView'
-import { describe, endTime, eventTimes, hasRoles, snapshotAt, violations } from './replay'
+import { changesMembers, describe, endTime, eventTimes, hasRoles, placesOf, snapshotAt, violations } from './replay'
 import { parseTrace, type Trace } from './trace'
 import init, { findBug, maxSeed, simulate } from './wasm/drest_wasm.js'
 
@@ -40,6 +40,8 @@ function App() {
   const [status, setStatus] = useState<string | null>(null)
   const [seedText, setSeedText] = useState(String(FIRST_SEED))
   const [protocol, setProtocol] = useState<Protocol>('raft')
+  /** Whether nodes join and leave during the run; only with Raft. */
+  const [membership, setMembership] = useState(false)
   const [searching, setSearching] = useState(false)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -55,9 +57,9 @@ function App() {
   }, [])
 
   const runSeed = useCallback(
-    (seed: number, protocol: Protocol) => {
+    (seed: number, protocol: Protocol, membership: boolean) => {
       try {
-        show(parseTrace(simulate(seed, NODES, DURATION_MS, protocol)))
+        show(parseTrace(simulate(seed, NODES, DURATION_MS, protocol, membership)))
         setSeedText(String(seed))
         setStatus(null)
       } catch (reason) {
@@ -72,7 +74,7 @@ function App() {
     init()
       .then(() => {
         setReady(true)
-        runSeed(FIRST_SEED, 'raft')
+        runSeed(FIRST_SEED, 'raft', false)
       })
       .catch((reason: unknown) => setError(`Could not load the simulator: ${message(reason)}`))
   }, [runSeed])
@@ -97,7 +99,7 @@ function App() {
       setStatus(`Trying seeds from ${from}…`)
       let found: number | undefined
       try {
-        found = findBug(from, Math.min(SEARCH_BATCH, start + limit - from), protocol)
+        found = findBug(from, Math.min(SEARCH_BATCH, start + limit - from), protocol, membership)
       } catch (reason) {
         setSearching(false)
         setError(message(reason))
@@ -105,7 +107,7 @@ function App() {
       }
       if (found !== undefined) {
         setSearching(false)
-        runSeed(found, protocol)
+        runSeed(found, protocol, membership)
         setStatus(`Seed ${found} breaks a check: the first one from ${start}.`)
       } else if (from + SEARCH_BATCH - start >= limit || from + SEARCH_BATCH > maxSeed()) {
         const last = Math.min(start + limit - 1, from + SEARCH_BATCH - 1, maxSeed())
@@ -136,6 +138,8 @@ function App() {
   const end = trace ? endTime(trace) : 0
   const times = useMemo(() => (trace ? eventTimes(trace) : []), [trace])
   const found = useMemo(() => (trace ? violations(trace) : []), [trace])
+  const changing = useMemo(() => (trace ? changesMembers(trace) : false), [trace])
+  const layout = useMemo(() => (trace ? placesOf(trace) : null), [trace])
   const roles = useMemo(() => (trace ? hasRoles(trace) : false), [trace])
 
   useEffect(() => {
@@ -200,7 +204,7 @@ function App() {
         onSubmit={(event) => {
           event.preventDefault()
           if (seed !== null) {
-            runSeed(seed, protocol)
+            runSeed(seed, protocol, membership)
           }
         }}
       >
@@ -222,9 +226,11 @@ function App() {
             disabled={searching}
             onChange={(event) => {
               const next = event.target.value as Protocol
+              const members = membership && next === 'raft'
               setProtocol(next)
+              setMembership(members)
               if (ready && seed !== null) {
-                runSeed(seed, next)
+                runSeed(seed, next, members)
               }
             }}
           >
@@ -232,6 +238,21 @@ function App() {
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
+        </label>
+        <label title={protocol === 'raft' ? undefined : 'Only Raft can change its members'}>
+          <input
+            type="checkbox"
+            checked={membership}
+            disabled={searching || protocol !== 'raft'}
+            onChange={(event) => {
+              const next = event.target.checked
+              setMembership(next)
+              if (ready && seed !== null) {
+                runSeed(seed, protocol, next)
+              }
+            }}
+          />{' '}
+          Nodes join and leave
         </label>
         <button type="submit" disabled={!ready || searching || seed === null}>
           Run
@@ -269,12 +290,24 @@ function App() {
       {status && <p className="status">{status}</p>}
       {error && <p className="error">{error}</p>}
 
-      {trace && snapshot && (
+      {trace && snapshot && layout && (
         <>
           <p className="summary">
-            {PROTOCOL_NAMES[trace.header.protocol] ?? trace.header.protocol}, {trace.header.nodes.length} nodes, {trace.events.length} events
+            {PROTOCOL_NAMES[trace.header.protocol] ?? trace.header.protocol}, {changing ? 'nodes join and leave' : `${trace.header.nodes.length} nodes`}, {trace.events.length} events
             {trace.header.seed === null ? ', hand-written trace' : `, seed ${trace.header.seed}`}.
           </p>
+
+          {changing && snapshot.members && (
+            <p className="members">
+              <strong>Voters:</strong> {snapshot.members.voters.join(', ')}
+              {snapshot.members.learners.length > 0 && (
+                <>
+                  {' · '}<strong>Learners:</strong> {snapshot.members.learners.join(', ')}
+                </>
+              )}
+              {' · '}A write needs {Math.floor(snapshot.members.voters.length / 2) + 1} of {snapshot.members.voters.length} voters.
+            </p>
+          )}
 
           {found.length > 0 && (
             <div className="violation-banner">
@@ -289,7 +322,7 @@ function App() {
           )}
 
           <div className="layout">
-            <ClusterView snapshot={snapshot} roles={roles} />
+            <ClusterView snapshot={snapshot} layout={layout} roles={roles} changing={changing} />
 
             <aside className="log" aria-label="Recent events">
               <h2>Events</h2>
@@ -346,6 +379,12 @@ function App() {
               </>
             ) : (
               <span className="legend up">up</span>
+            )}
+            {changing && (
+              <>
+                <span className="legend learner">learner, does not vote yet</span>
+                <span className="legend outside">not a member</span>
+              </>
             )}
             <span className="legend down">crashed</span>
             <span className="legend lost">lost message</span>

@@ -6,6 +6,14 @@ import type { NodeId, Role, Trace, TraceEvent } from './trace'
 export const NOMINAL_TRIP_MS = 12
 const MAX_UNFINISHED_PROGRESS = 0.9
 
+/** Whether a node votes, only receives the log, or is not in the cluster. */
+export type Membership = 'voter' | 'learner' | 'outside'
+
+export interface Members {
+  voters: NodeId[]
+  learners: NodeId[]
+}
+
 export interface NodeState {
   id: NodeId
   up: boolean
@@ -15,6 +23,12 @@ export interface NodeState {
   applied: number
   /** Index of the last entry its snapshot covers, 0 without a snapshot. */
   snapshot: number
+  /** False until the node first starts, which may be when it joins. */
+  started: boolean
+  /** True once the simulator stopped it because it left the cluster. */
+  removed: boolean
+  /** The members the node knows: null until the trace names them. */
+  members: Members | null
 }
 
 export interface InFlightMessage {
@@ -33,6 +47,12 @@ export interface Snapshot {
   messages: InFlightMessage[]
   /** The two sides of the network while it is split, otherwise null. */
   partition: NodeId[][] | null
+  /**
+   * The members as the latest leader knows them, even if it crashed since;
+   * before the first leader, those the cluster starts with. Null when the
+   * trace does not name them.
+   */
+  members: Members | null
   /** Events that happened up to and including the current time. */
   past: TraceEvent[]
 }
@@ -58,11 +78,14 @@ export function eventTimes(trace: Trace): number[] {
 
 export function snapshotAt(trace: Trace, time: number): Snapshot {
   const nodes = new Map<NodeId, NodeState>(
-    trace.header.nodes.map((id) => [id, { id, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0 }]),
+    trace.header.nodes.map((id) => [id, { id, up: false, role: 'follower', term: 0, applied: 0, snapshot: 0, started: false, removed: false, members: null }]),
   )
   const lives = new Map<number, MessageLife>()
   const past: TraceEvent[] = []
   let partition: NodeId[][] | null = null
+  let leader: NodeState | undefined
+  let leaderTerm = 0
+  let initial: Members | null = null
 
   for (const event of trace.events) {
     if (event.t <= time) {
@@ -72,6 +95,14 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
         partition = event.groups
       } else if (event.kind === 'network_healed') {
         partition = null
+      } else if (event.kind === 'role_changed' && event.role === 'leader') {
+        const elected = nodes.get(event.node)
+        if (elected && event.term > leaderTerm) {
+          leader = elected
+          leaderTerm = event.term
+        }
+      } else if (event.kind === 'configuration_changed' && event.voters.length > 0) {
+        initial ??= { voters: event.voters, learners: event.learners }
       }
     }
     trackMessage(lives, event)
@@ -98,7 +129,74 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
     })
   }
 
-  return { nodes: [...nodes.values()], messages, partition, past }
+  return { nodes: [...nodes.values()], messages, partition, members: leader?.members ?? initial, past }
+}
+
+/** What `node` is in the cluster with these members. */
+export function membership(members: Members | null, node: NodeId): Membership {
+  if (members === null || members.voters.includes(node)) {
+    return 'voter'
+  }
+  return members.learners.includes(node) ? 'learner' : 'outside'
+}
+
+/** Whether the members of the cluster change during the trace. */
+export function changesMembers(trace: Trace): boolean {
+  return trace.events.some((event) => event.kind === 'configuration_changed' && event.index > 0)
+}
+
+/** Where each node is drawn: its place on a circle of `size` places. */
+export interface Places {
+  size: number
+  of: Map<NodeId, number>
+}
+
+/**
+ * Gives every node a place it keeps for the whole trace. When members
+ * change, a node takes a place when it starts: a new one while fewer were
+ * needed than at the busiest moment, then the one free for the longest.
+ */
+export function placesOf(trace: Trace): Places {
+  if (!changesMembers(trace)) {
+    return { size: trace.header.nodes.length, of: new Map(trace.header.nodes.map((id, index) => [id, index])) }
+  }
+  let running = 0
+  let size = 0
+  for (const event of trace.events) {
+    if (event.kind === 'node_started') {
+      running++
+      size = Math.max(size, running)
+    } else if (event.kind === 'node_removed') {
+      running--
+    }
+  }
+  const of = new Map<NodeId, number>()
+  const free = Array.from({ length: size }, (_, place) => place)
+  for (const event of trace.events) {
+    if (event.kind === 'node_started') {
+      of.set(event.node, free.shift()!)
+    } else if (event.kind === 'node_removed') {
+      free.push(of.get(event.node)!)
+    }
+  }
+  return { size, of }
+}
+
+/**
+ * The nodes to draw: those that have a place and have started, if members
+ * change. A removed node stays until another one takes its place.
+ */
+export function visibleNodes(snapshot: Snapshot, places: Places, changing: boolean): NodeState[] {
+  if (!changing) {
+    return snapshot.nodes
+  }
+  const present = snapshot.nodes.filter((node) => node.started)
+  const taken = new Set(present.filter((node) => !node.removed).map((node) => places.of.get(node.id)))
+  const latest = new Map(present.filter((node) => node.removed).map((node) => [places.of.get(node.id), node.id]))
+  return present.filter((node) => {
+    const place = places.of.get(node.id)
+    return !node.removed || (!taken.has(place) && latest.get(place) === node.id)
+  })
 }
 
 /** Whether `a` and `b` are on different sides of the split network. */
@@ -133,6 +231,7 @@ function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
   switch (event.kind) {
     case 'node_started':
       node.up = true
+      node.started = true
       break
     case 'node_restarted':
       // Only the term, the log and the snapshot survive a crash: every
@@ -143,8 +242,14 @@ function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
       node.applied = node.snapshot
       break
     case 'node_crashed':
+      node.up = false
+      break
     case 'node_removed':
       node.up = false
+      node.removed = true
+      break
+    case 'configuration_changed':
+      node.members = { voters: event.voters, learners: event.learners }
       break
     case 'role_changed':
       node.role = event.role

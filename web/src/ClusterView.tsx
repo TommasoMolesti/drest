@@ -1,5 +1,5 @@
 import type { NodeId } from './trace'
-import { separated, type Snapshot } from './replay'
+import { membership, separated, visibleNodes, type Membership, type NodeState, type Places, type Snapshot } from './replay'
 
 const SIZE = 480
 const CENTER = SIZE / 2
@@ -8,22 +8,34 @@ const NODE_RADIUS = 34
 /** Room below the drawing for the labels of the lowest node. */
 const LABEL_ROOM = 24
 
-function positions(ids: NodeId[]): Map<NodeId, { x: number; y: number }> {
+function positions(places: Places): Map<NodeId, { x: number; y: number }> {
   return new Map(
-    ids.map((id, index) => {
-      const angle = -Math.PI / 2 + (2 * Math.PI * index) / ids.length
+    [...places.of].map(([id, place]) => {
+      const angle = -Math.PI / 2 + (2 * Math.PI * place) / places.size
       return [id, { x: CENTER + ORBIT * Math.cos(angle), y: CENTER + ORBIT * Math.sin(angle) }]
     }),
   )
 }
 
-export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: boolean }) {
-  const places = positions(snapshot.nodes.map((node) => node.id))
+interface Props {
+  snapshot: Snapshot
+  /** Where each node is drawn. */
+  layout: Places
+  /** Whether the nodes have Raft roles. */
+  roles: boolean
+  /** Whether nodes join and leave during the run. */
+  changing: boolean
+}
+
+export function ClusterView({ snapshot, layout, roles, changing }: Props) {
+  const places = positions(layout)
+  const nodes = visibleNodes(snapshot, layout, changing)
+  const running = nodes.filter((node) => !node.removed)
 
   return (
     <svg className="cluster" viewBox={`0 0 ${SIZE} ${SIZE + LABEL_ROOM}`} role="img" aria-label="Cluster state">
-      {snapshot.nodes.map((a) =>
-        snapshot.nodes
+      {running.map((a) =>
+        running
           .filter((b) => b.id > a.id)
           .map((b) => {
             const pa = places.get(a.id)!
@@ -57,17 +69,18 @@ export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: bo
         )
       })}
 
-      {snapshot.nodes.map((node) => {
+      {nodes.map((node) => {
         const { x, y } = places.get(node.id)!
-        const state = !node.up ? 'down' : roles ? node.role : 'up'
+        const member = membership(snapshot.members, node.id)
+        const state = node.removed ? 'removed' : !node.up ? 'down' : roles ? node.role : 'up'
         return (
-          <g key={node.id} className={`node ${state}`}>
+          <g key={node.id} className={`node ${state} ${member}`}>
             <circle cx={x} cy={y} r={NODE_RADIUS} />
             <text x={x} y={y + 6} className="node-id">
               {node.id}
             </text>
             <text x={x} y={y + NODE_RADIUS + 20} className="node-label">
-              {!node.up ? 'crashed' : roles ? `${node.role} · term ${node.term}` : 'up'}
+              {label(node, roles, member)}
             </text>
             {roles && node.up && (
               <text x={x} y={y + NODE_RADIUS + 38} className="node-label applied">
@@ -80,4 +93,21 @@ export function ClusterView({ snapshot, roles }: { snapshot: Snapshot; roles: bo
       })}
     </svg>
   )
+}
+
+function label(node: NodeState, roles: boolean, member: Membership): string {
+  if (node.removed) {
+    return 'removed'
+  }
+  if (!node.up) {
+    return member === 'learner' ? 'learner, crashed' : 'crashed'
+  }
+  if (!roles) {
+    return 'up'
+  }
+  // A removed leader still leads until its own removal is committed.
+  if (member === 'outside') {
+    return node.role === 'leader' ? `leader, leaving · term ${node.term}` : 'not a member'
+  }
+  return `${member === 'learner' ? 'learner' : node.role} · term ${node.term}`
 }

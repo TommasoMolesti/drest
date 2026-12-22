@@ -48,6 +48,15 @@ header p {
 .node.leader circle { fill: var(--leader); stroke: var(--leader); }
 .node.down circle { fill: var(--panel); stroke: var(--down); stroke-dasharray: 6 4; }
 
+.node.learner:not(.down) circle { fill: var(--panel); }
+.node.learner:not(.down) .node-id { fill: var(--follower); }
+.node.outside circle { fill: var(--panel); stroke: var(--down); }
+.node.outside .node-id { fill: var(--down); }
+.node.outside.leader circle { stroke: var(--leader); }
+.node.outside.leader .node-id { fill: var(--leader); }
+.node.removed { opacity: 0.45; }
+.node.removed circle { stroke-width: 1; }
+
 .node-id {
   fill: #fff;
   font-size: 20px;
@@ -146,6 +155,8 @@ footer {
 .legend.candidate::before { background: var(--candidate); }
 .legend.leader::before { background: var(--leader); }
 .legend.down::before { border: 2px dashed var(--down); width: 6px; height: 6px; }
+.legend.learner::before { border: 2px solid var(--follower); width: 6px; height: 6px; }
+.legend.outside::before { border: 2px solid var(--down); width: 6px; height: 6px; }
 .legend.lost::before { background: var(--lost); }
 
 .error { color: var(--lost); }
@@ -184,6 +195,8 @@ footer {
 .toolbar .file { margin-left: auto; }
 .toolbar .file input { display: none; }
 .toolbar .file.disabled { opacity: 0.5; cursor: default; }
+
+.members { margin: 0 0 12px; }
 
 .status,
 .summary {
