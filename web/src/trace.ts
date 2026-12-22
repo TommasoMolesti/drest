@@ -1,10 +1,10 @@
-// Types and parser for the Drest trace format, versions 2 and 3
-// (docs/trace-format.md). Version 3 only adds the snapshot events, so a
-// version 2 trace reads the same.
+// Types and parser for the Drest trace format, versions 2 to 4
+// (docs/trace-format.md). Version 3 only adds the snapshot events and
+// version 4 those about the members, so older traces read the same.
 
-export const SUPPORTED_VERSION = 3
+export const SUPPORTED_VERSION = 4
 /** Older versions this visualizer still reads. */
-const OLDER_VERSIONS = [2]
+const OLDER_VERSIONS = [2, 3]
 
 export type NodeId = number
 export type Role = 'follower' | 'candidate' | 'leader'
@@ -55,6 +55,8 @@ export type TraceEvent =
   | (BaseEvent & { kind: 'entry_applied'; index: number; term: number })
   | (BaseEvent & { kind: 'snapshot_taken'; index: number; term: number })
   | (BaseEvent & { kind: 'snapshot_installed'; index: number; term: number })
+  | (BaseEvent & { kind: 'configuration_changed'; index: number; voters: NodeId[]; learners: NodeId[] })
+  | (BaseEvent & { kind: 'node_removed' })
   | (ClusterEvent & { kind: 'network_partitioned'; groups: NodeId[][] })
   | (ClusterEvent & { kind: 'network_healed' })
   | (ClusterEvent & { kind: 'violation'; description: string })
@@ -78,7 +80,7 @@ export function parseTrace(text: string): Trace {
   }
   if (header.version !== SUPPORTED_VERSION && !OLDER_VERSIONS.includes(header.version)) {
     throw new TraceError(
-      `Unsupported trace version ${header.version}; this visualizer reads versions ${[...OLDER_VERSIONS, SUPPORTED_VERSION].join(" and ")}.`,
+      `Unsupported trace version ${header.version}; this visualizer reads versions ${[...OLDER_VERSIONS, SUPPORTED_VERSION].join(", ")}.`,
     )
   }
 

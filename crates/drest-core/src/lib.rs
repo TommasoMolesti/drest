@@ -12,7 +12,7 @@ mod state_machine;
 
 pub use command::{Command, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Response};
 pub use node::{
-    Applied, ClientId, Configuration, Context, MembershipChange, Message, Node, NodeId, RequestId,
-    Role, Session, Snapshot, SnapshotKind, TimerId,
+    Applied, ClientId, Configuration, ConfigurationEvent, Context, MembershipChange, Message, Node,
+    NodeId, RequestId, Role, Session, Snapshot, SnapshotKind, TimerId,
 };
 pub use state_machine::StateMachine;

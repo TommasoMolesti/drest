@@ -17,6 +17,8 @@ always gives the same run.
                        purpose
   --nodes <n>          number of nodes (default 3)
   --duration <ms>      simulated milliseconds per run (default 10000)
+  --membership         add nodes to the cluster and remove them during
+                       the run (raft, 3 to 5 nodes)
   --no-faults          no crashes, partitions or lost messages
 
 Exit status: 0 if no run found a violation, 1 if one did, 2 on bad usage.";
@@ -29,6 +31,7 @@ struct Options {
     nodes: u64,
     duration: Option<u64>,
     faults: bool,
+    membership: bool,
 }
 
 fn main() -> ExitCode {
@@ -55,6 +58,9 @@ fn main() -> ExitCode {
         }
         if !options.faults {
             config = config.without_faults();
+        }
+        if options.membership {
+            config = config.with_membership_changes();
         }
         config.trace = options.trace.is_some();
         if let Err(problem) = config.validate() {
@@ -100,6 +106,12 @@ fn print_report(report: &Report) {
         stats.messages_sent,
         stats.messages_dropped,
     );
+    if stats.voters_added + stats.voters_removed > 0 {
+        println!(
+            "{} voters added, {} removed",
+            stats.voters_added, stats.voters_removed
+        );
+    }
     if report.violations.is_empty() {
         println!("no violation");
     }
@@ -122,6 +134,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         nodes: 3,
         duration: None,
         faults: true,
+        membership: false,
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -137,6 +150,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--nodes" => options.nodes = number(value()?)?,
             "--duration" => options.duration = Some(number(value()?)?),
+            "--membership" => options.membership = true,
             "--no-faults" => options.faults = false,
             other => return Err(format!("unknown argument {other}")),
         }

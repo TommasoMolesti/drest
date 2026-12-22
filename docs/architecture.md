@@ -147,7 +147,7 @@ A follower that needs entries the leader has already removed gets the leader's w
 
 ### Changing the members
 
-Nodes can be added to a cluster and removed from it, one at a time, while it works. Spec: [milestone 5b](milestones/m5b-membership-changes.md). The protocol can do this, but nothing uses it yet: in the simulator the members are still fixed.
+Nodes can be added to a cluster and removed from it, one at a time, while it works. Spec: [milestone 5b](milestones/m5b-membership-changes.md). The simulator does it when asked to (see [below](#the-simulator)); by default, the members of a run are fixed.
 
 **The configuration** lists the members: the **voters**, which count for majorities, and the **learners**, which only receive the log. It travels in the log as an entry of its own. A node uses the latest configuration in its log as soon as it holds it, committed or not; if that entry is removed, the previous configuration is back. The first nodes of a cluster write the initial configuration to their disk. A node that joins later starts with an empty disk and no configuration, and waits for the leader.
 
@@ -197,6 +197,8 @@ It runs a whole cluster in one thread, with everything around the nodes simulate
 - messages take 1 to 10 ms, so they arrive out of order, and 1% are lost;
 - every 100 to 1,000 ms there is a fault. Two times in three a node crashes, and half of those crashes are power failures, which also lose what was not synced. Otherwise the network splits in two, unless it is split already. Both last 100 to 1,000 ms.
 
+**Changing members** (`--membership`, off by default). Every 500 to 1,500 ms the simulator asks the leader to add a new node or to remove a member, at random, unless it still waits for an earlier answer (1,000 ms at most). It starts a node just before asking for it to be added, always with an id never used before. It takes as members the last configuration that a node applied: clients talk only to those, and a node that left stops for good within 300 ms. In that time it does not know it was removed, so it can try to disturb the others.
+
 **What it does not break:** disks never return errors or corrupt data during a run (separate tests in `drest-storage` cover damaged files), messages are never duplicated, and all nodes share one perfect clock.
 
 ### How a run is judged
@@ -207,6 +209,7 @@ It runs a whole cluster in one thread, with everything around the nodes simulate
 | Election safety | At most one leader per term | During the run |
 | State machine safety | No two nodes apply different entries at the same index | During the run |
 | At most once | No client operation takes effect twice on the same state machine | During the run |
+| One change of members at a time | Each configuration a node starts to use has 3 to 5 voters and differs from its last one by one node; one from a snapshot, which may skip several changes, is the one committed at that point | During the run |
 | Linearizability | Some order of all operations, respecting real time, explains every answer | At the end |
 
 **Linearizability** is the strongest: to the clients, the cluster must look like a single map handling one operation at a time. The checker searches for such an order, one key at a time, with the algorithm of Wing and Gong and the cache of Lowe. An operation that never got an answer may or may not have happened, so it tries both.
@@ -250,7 +253,7 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 
 - The cluster exists only in the simulator.
 - Each Raft node keeps all its data in memory, and a snapshot is written and sent whole, whatever its size.
-- The members of a cluster are fixed for a run of the simulator: Raft can change them, but the simulator does not ask it to yet ([milestone 5b](milestones/m5b-membership-changes.md), part 2).
+- The visualizer does not offer runs with membership changes yet ([milestone 5b](milestones/m5b-membership-changes.md), part 3).
 - A Raft log or snapshot written before membership changes has no configuration and cannot be used any more.
 - Client sessions are never deleted.
 - Damage to the payload of the very last record of `raft.log`, or records at its end overwritten with zeros, look the same as an interrupted write, so they are dropped without an error. The LSM-tree's log has the same limit.

@@ -166,7 +166,7 @@ fn raft_runs_are_deterministic_and_seed_42_reproduces_the_reference() {
     config.trace = true;
     let trace = run_raft(&config).trace.expect("a trace");
     assert!(trace.starts_with(
-        r#"{"format":"drest-trace","version":3,"nodes":[1,2,3],"seed":42,"protocol":"raft"}"#
+        r#"{"format":"drest-trace","version":4,"nodes":[1,2,3],"seed":42,"protocol":"raft"}"#
     ));
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/reference/raft-seed-42.jsonl");
     if std::env::var_os("DREST_BLESS").is_some() {

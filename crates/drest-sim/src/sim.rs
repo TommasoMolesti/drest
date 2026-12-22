@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{
-    Applied, ClientId, Command, Context, Error, Message, Node, NodeId, RequestId, Response, Role,
-    Session, SnapshotKind, TimerId,
+    Applied, ClientId, Command, Configuration, ConfigurationEvent, Context, Error,
+    MembershipChange, Message, Node, NodeId, RequestId, Response, Role, Session, SnapshotKind,
+    TimerId,
 };
+use drest_raft::{MAX_VOTERS, MIN_VOTERS};
 
 use crate::checks::Safety;
 use crate::disk::SimDisk;
@@ -49,7 +51,7 @@ pub struct Config {
     /// this protocol; [`run`] takes them from its factory, and only writes
     /// this name in the trace.
     pub protocol: Protocol,
-    /// Number of nodes, with ids from 1 to `nodes`.
+    /// Number of nodes the cluster starts with, with ids from 1 to `nodes`.
     pub nodes: u64,
     /// The run stops after this many simulated milliseconds.
     pub duration: u64,
@@ -91,6 +93,20 @@ pub struct Config {
     pub min_partition: u64,
     /// Longest time a partition lasts.
     pub max_partition: u64,
+    /// Whether nodes are added to the cluster and removed from it. Raft
+    /// only, starting from 3 to 5 nodes.
+    pub membership_changes: bool,
+    /// Shortest time between two requests to change the members, in
+    /// milliseconds.
+    pub min_membership_interval: u64,
+    /// Longest time between two requests to change the members.
+    pub max_membership_interval: u64,
+    /// How long the simulator waits for the answer to a change of members
+    /// before it asks for another.
+    pub membership_timeout: u64,
+    /// Longest time a removed node keeps running, not knowing it was
+    /// removed, before the simulator stops it. The shortest is 0.
+    pub max_removal_delay: u64,
     /// Whether to record a trace.
     pub trace: bool,
 }
@@ -104,6 +120,8 @@ impl Config {
     /// Faults: every 100 to 1,000 ms, either a node crashes (two times in
     /// three; half of the crashes are power losses) and restarts 100 to
     /// 1,000 ms later, or the network splits in two for 100 to 1,000 ms.
+    ///
+    /// The members are fixed; see [`Config::with_membership_changes`].
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
@@ -126,6 +144,11 @@ impl Config {
             max_downtime: 1_000,
             min_partition: 100,
             max_partition: 1_000,
+            membership_changes: false,
+            min_membership_interval: 500,
+            max_membership_interval: 1_500,
+            membership_timeout: 1_000,
+            max_removal_delay: 300,
             trace: false,
         }
     }
@@ -135,6 +158,25 @@ impl Config {
         self.faults = false;
         self.drop_per_million = 0;
         self
+    }
+
+    /// Turns membership changes on: every 500 to 1,500 ms, the simulator
+    /// asks the leader to add a new node or to remove a member, unless it
+    /// still waits for the answer to an earlier change, for up to 1,000 ms.
+    /// A removed node stops within 300 ms.
+    pub fn with_membership_changes(mut self) -> Self {
+        self.membership_changes = true;
+        self
+    }
+
+    /// How many ids there are for the nodes added during the run: one for
+    /// each simulated second. No id is ever used twice.
+    fn spare_ids(&self) -> u64 {
+        if self.membership_changes {
+            self.duration.div_ceil(1_000)
+        } else {
+            0
+        }
     }
 
     /// Checks that the settings make sense.
@@ -153,6 +195,7 @@ impl Config {
             || self.min_fault_interval > self.max_fault_interval
             || self.min_downtime > self.max_downtime
             || self.min_partition > self.max_partition
+            || self.min_membership_interval > self.max_membership_interval
         {
             return Err("a minimum is larger than its maximum".into());
         }
@@ -164,6 +207,9 @@ impl Config {
             self.max_fault_interval,
             self.max_downtime,
             self.max_partition,
+            self.max_membership_interval,
+            self.membership_timeout,
+            self.max_removal_delay,
         ];
         if times.iter().any(|&t| t > MAX_TIME) {
             return Err(format!("times must be at most {MAX_TIME} ms"));
@@ -173,6 +219,24 @@ impl Config {
         }
         if self.drop_per_million > 1_000_000 || self.power_loss_per_million > 1_000_000 {
             return Err("a probability is above one million per million".into());
+        }
+        if self.membership_changes {
+            if self.protocol != Protocol::Raft {
+                return Err("only Raft can change its members".into());
+            }
+            if !(MIN_VOTERS as u64..=MAX_VOTERS as u64).contains(&self.nodes) {
+                return Err(format!(
+                    "membership changes need {MIN_VOTERS} to {MAX_VOTERS} nodes at the start"
+                ));
+            }
+            if self.min_membership_interval == 0 {
+                return Err("membership changes need at least 1 ms between them".into());
+            }
+            if self.duration > MAX_MEMBERSHIP_DURATION {
+                return Err(format!(
+                    "a run with membership changes lasts at most {MAX_MEMBERSHIP_DURATION} ms"
+                ));
+            }
         }
         // Naive replication ignores sessions: a request the client gave up
         // on must reach its node before the retry is sent, or it could take
@@ -191,6 +255,11 @@ impl Config {
 /// years. The simulator adds such times to the clock, and keeping each of
 /// them below 2^40 keeps the sums far from overflowing.
 pub const MAX_TIME: u64 = 1 << 40;
+
+/// The longest run with membership changes, in milliseconds. Every
+/// simulated second has a node id of its own, and all are created at the
+/// start.
+pub const MAX_MEMBERSHIP_DURATION: u64 = 1_000_000;
 
 /// Counts of what happened in a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -238,6 +307,16 @@ pub struct Stats {
     /// Operations answered after the client had timed out on them at least
     /// once and sent them again.
     pub answered_after_timeout: u64,
+    /// Added nodes that became voters.
+    pub voters_added: u64,
+    /// Voters removed from the cluster, leaders included.
+    pub voters_removed: u64,
+    /// Leaders that removed themselves.
+    pub leaders_removed: u64,
+    /// Times the cluster reached 5 voters.
+    pub grown_to_five: u64,
+    /// Times the cluster went back to 3 voters after it had reached 5.
+    pub back_to_three: u64,
 }
 
 /// The outcome of a run.
@@ -285,6 +364,12 @@ enum Step<M> {
     },
     Fault,
     Heal,
+    /// Time to ask for a change of the members.
+    ChangeMembers,
+    /// A node that is no longer a member stops for good.
+    Remove {
+        node: NodeId,
+    },
     Deliver {
         id: u64,
         from: NodeId,
@@ -327,6 +412,8 @@ struct Slot<N> {
     /// Counts starts, so that timers set before a crash never fire after it.
     incarnation: u64,
     disk: SimDisk,
+    /// Whether the node was removed from the cluster and stopped, for good.
+    removed: bool,
 }
 
 struct Client {
@@ -351,6 +438,7 @@ enum Action<M> {
     RoleChanged(Role, u64),
     Applied(Applied),
     Snapshot(drest_core::Snapshot),
+    Configuration(ConfigurationEvent, u64, Configuration),
 }
 
 struct Ctx<'a, M> {
@@ -401,6 +489,16 @@ impl<M: Message> Context<M> for Ctx<'_, M> {
     fn snapshot(&mut self, snapshot: drest_core::Snapshot) {
         self.actions.push(Action::Snapshot(snapshot));
     }
+
+    fn configuration(
+        &mut self,
+        event: ConfigurationEvent,
+        index: u64,
+        configuration: &Configuration,
+    ) {
+        self.actions
+            .push(Action::Configuration(event, index, configuration.clone()));
+    }
 }
 
 struct Simulation<N: Node, F> {
@@ -413,6 +511,7 @@ struct Simulation<N: Node, F> {
     queue: BTreeMap<(u64, u64), Step<N::Message>>,
     scheduled: u64,
     processed: u64,
+    /// Every node that can exist in the run.
     node_ids: Vec<NodeId>,
     slots: Vec<Slot<N>>,
     clients: Vec<Client>,
@@ -420,6 +519,8 @@ struct Simulation<N: Node, F> {
     /// and the node it was sent to. A request the client gave up on stays
     /// here, so that a late answer is still recorded in the trace.
     requests: BTreeMap<RequestId, (usize, NodeId)>,
+    /// For each change of members not answered yet, the node asked.
+    changes: BTreeMap<RequestId, NodeId>,
     next_message: u64,
     next_request: u64,
     next_value: u64,
@@ -436,6 +537,15 @@ struct Simulation<N: Node, F> {
     /// term they lead. A deposed leader stays here until it hears of a newer
     /// term; the current leader is the one with the highest term.
     leaders: BTreeMap<NodeId, u64>,
+    /// The members of the cluster: the last configuration a node applied,
+    /// and the index of its entry.
+    members: (u64, Configuration),
+    /// The change of members not answered yet, and when it was asked for.
+    change: Option<(RequestId, u64)>,
+    /// The new node that was started but is not a member yet.
+    joining: Option<NodeId>,
+    /// The id of the next new node.
+    next_node: NodeId,
 }
 
 impl<N, F> Simulation<N, F>
@@ -444,7 +554,7 @@ where
     F: FnMut(NodeId, SimDisk) -> N,
 {
     fn new(config: Config, factory: F) -> Self {
-        let node_ids: Vec<NodeId> = (1..=config.nodes).collect();
+        let node_ids: Vec<NodeId> = (1..=config.nodes + config.spare_ids()).collect();
         let trace = config
             .trace
             .then(|| TraceWriter::new(&node_ids, config.seed, config.protocol.name()));
@@ -460,6 +570,7 @@ where
                     node: None,
                     incarnation: 0,
                     disk: SimDisk::new(),
+                    removed: false,
                 })
                 .collect(),
             node_ids,
@@ -474,6 +585,7 @@ where
                 })
                 .collect(),
             requests: BTreeMap::new(),
+            changes: BTreeMap::new(),
             next_message: 1,
             next_request: 1,
             next_value: 1,
@@ -484,13 +596,17 @@ where
             trace,
             partition: None,
             leaders: BTreeMap::new(),
+            members: (0, Configuration::of_voters(1..=config.nodes)),
+            change: None,
+            joining: None,
+            next_node: config.nodes + 1,
             factory,
             config,
         }
     }
 
     fn run(mut self) -> Report {
-        for node in self.node_ids.clone() {
+        for node in 1..=self.config.nodes {
             self.schedule(
                 0,
                 Step::Start {
@@ -502,6 +618,10 @@ where
         if self.config.faults {
             let first = self.fault_interval();
             self.schedule(first, Step::Fault);
+        }
+        if self.config.membership_changes {
+            let first = self.membership_interval();
+            self.schedule(first, Step::ChangeMembers);
         }
         for client in 0..self.clients.len() {
             let pause = self.think();
@@ -534,24 +654,15 @@ where
     fn handle(&mut self, step: Step<N::Message>) {
         match step {
             Step::Start { node, restart } => {
-                let disk = self.slot(node).disk.clone();
-                let created = (self.factory)(node, disk);
-                let slot = self.slot_mut(node);
-                slot.node = Some(created);
-                slot.incarnation += 1;
-                if restart {
-                    self.safety.restarted(node);
-                    self.stats.restarts += 1;
-                    self.record(Event::NodeRestarted { node });
-                } else {
-                    self.record(Event::NodeStarted { node });
+                // A node removed while it was down does not come back.
+                if !self.slot(node).removed {
+                    self.start(node, restart);
                 }
-                self.with_node(node, |n, ctx| n.on_start(ctx));
             }
             Step::Fault => {
                 if self.rng.below(3) < 2 {
                     self.crash_a_node();
-                } else if self.partition.is_none() && self.node_ids.len() > 1 {
+                } else if self.partition.is_none() && self.present().len() > 1 {
                     self.split_the_network();
                 }
                 let next = self.fault_interval();
@@ -561,6 +672,19 @@ where
                 self.partition = None;
                 self.stats.heals += 1;
                 self.record(Event::NetworkHealed);
+            }
+            Step::ChangeMembers => {
+                self.change_members();
+                let next = self.membership_interval();
+                self.schedule(self.now + next, Step::ChangeMembers);
+            }
+            Step::Remove { node } => {
+                self.leaders.remove(&node);
+                let slot = self.slot_mut(node);
+                slot.node = None;
+                slot.removed = true;
+                slot.disk = SimDisk::new();
+                self.record(Event::NodeRemoved { node });
             }
             Step::Deliver {
                 id,
@@ -654,15 +778,122 @@ where
         }
     }
 
-    /// Sends the client's operation to node `to`, or else to the next node
-    /// in turn: node 1 first, then node 2, and so on, around the cluster.
+    fn start(&mut self, node: NodeId, restart: bool) {
+        let disk = self.slot(node).disk.clone();
+        let created = (self.factory)(node, disk);
+        let slot = self.slot_mut(node);
+        slot.node = Some(created);
+        slot.incarnation += 1;
+        if restart {
+            self.safety.restarted(node);
+            self.stats.restarts += 1;
+            self.record(Event::NodeRestarted { node });
+        } else {
+            self.record(Event::NodeStarted { node });
+        }
+        self.with_node(node, |n, ctx| n.on_start(ctx));
+    }
+
+    /// Asks the leader to add a new node or to remove a member, at random,
+    /// among the changes that leave 3 to 5 voters.
+    fn change_members(&mut self) {
+        if let Some((_, asked)) = self.change
+            && self.now < asked + self.config.membership_timeout
+        {
+            return;
+        }
+        self.change = None;
+        let Some(leader) = self.current_leader() else {
+            return;
+        };
+        let Configuration {
+            voters, learners, ..
+        } = &self.members.1;
+        // Without a spare voter, only a learner can leave.
+        let removable: Vec<NodeId> = if voters.len() > MIN_VOTERS {
+            voters.union(learners).copied().collect()
+        } else {
+            learners.iter().copied().collect()
+        };
+        let can_add = voters.len() + learners.len() < MAX_VOTERS
+            && (self.joining.is_some() || self.next_node <= self.node_ids.len() as u64);
+        if !can_add && removable.is_empty() {
+            return;
+        }
+        let change = if can_add && (removable.is_empty() || self.rng.below(2) == 0) {
+            // A new node the leader did not add when asked before is still
+            // new, and still waiting.
+            let node = self.joining.unwrap_or(self.next_node);
+            if self.joining.is_none() {
+                self.next_node += 1;
+                self.joining = Some(node);
+                self.start(node, false);
+            }
+            MembershipChange::Add(node)
+        } else {
+            MembershipChange::Remove(removable[self.rng.below(removable.len() as u64) as usize])
+        };
+        let request = self.next_request;
+        self.next_request += 1;
+        self.change = Some((request, self.now));
+        self.changes.insert(request, leader);
+        self.with_node(leader, |n, ctx| {
+            n.on_membership_change(ctx, request, change);
+        });
+    }
+
+    /// `node` applied the configuration at `index`. The first to do so
+    /// changes the members of the cluster.
+    fn members_committed(&mut self, node: NodeId, index: u64, next: Configuration) {
+        if index <= self.members.0 {
+            return;
+        }
+        let (_, before) = std::mem::replace(&mut self.members, (index, next));
+        let next = &self.members.1;
+        let left: Vec<NodeId> = before
+            .voters
+            .union(&before.learners)
+            .copied()
+            .filter(|&n| !next.contains(n))
+            .collect();
+        let voters_left = left.iter().filter(|n| before.voters.contains(n)).count();
+        self.stats.voters_removed += voters_left as u64;
+        self.stats.voters_added += next.voters.difference(&before.voters).count() as u64;
+        if before.voters.len() < MAX_VOTERS && next.voters.len() == MAX_VOTERS {
+            self.stats.grown_to_five += 1;
+        }
+        if before.voters.len() > MIN_VOTERS
+            && next.voters.len() == MIN_VOTERS
+            && self.stats.grown_to_five > self.stats.back_to_three
+        {
+            self.stats.back_to_three += 1;
+        }
+        if self.joining.is_some_and(|n| next.contains(n)) {
+            self.joining = None;
+        }
+        if left.contains(&node) && self.leaders.contains_key(&node) {
+            self.stats.leaders_removed += 1;
+        }
+        for node in left {
+            let delay = self.rng.between(0, self.config.max_removal_delay);
+            self.schedule(self.now + delay, Step::Remove { node });
+        }
+    }
+
+    /// Sends the client's operation to node `to`, if it is a member, or else
+    /// to the next member in turn: the lowest id first, and so on, around
+    /// the cluster.
     fn send_request(&mut self, client: usize, to: Option<NodeId>) {
         let state = &mut self.clients[client];
         let operation = state.operation.expect("only a busy client sends requests");
-        let node = to.unwrap_or_else(|| match state.last_node {
-            None => self.node_ids[0],
-            // Ids run from 1 to the number of nodes.
-            Some(last) => self.node_ids[last as usize % self.node_ids.len()],
+        let members = &self.members.1;
+        let node = to.filter(|&n| members.contains(n)).unwrap_or_else(|| {
+            let last = state.last_node.unwrap_or(0);
+            let mut ids = members.voters.union(&members.learners).copied();
+            let first = members.voters.union(&members.learners).next();
+            ids.find(|&id| id > last)
+                .or(first.copied())
+                .expect("a cluster has members")
         });
         state.last_node = Some(node);
         let session = Session {
@@ -774,6 +1005,19 @@ where
                     },
                 );
             }
+            Action::Respond(request, _) if self.changes.contains_key(&request) => {
+                let asked = self.changes.remove(&request);
+                assert_eq!(
+                    asked,
+                    Some(from),
+                    "node {from} answered change {request}, which was sent to another node"
+                );
+                // Whatever the answer, another change can be asked for. What
+                // became of this one shows in the entries nodes apply.
+                if self.change.is_some_and(|(waiting, _)| waiting == request) {
+                    self.change = None;
+                }
+            }
             Action::Respond(request, result) => {
                 let Some((client, sent_to)) = self.requests.remove(&request) else {
                     panic!(
@@ -859,6 +1103,26 @@ where
                     }
                 }
             }
+            Action::Configuration(event, index, configuration) => {
+                let used = self.safety.configuration(from).cloned().unwrap_or_default();
+                if event != ConfigurationEvent::Committed && used != configuration {
+                    self.record(Event::ConfigurationChanged {
+                        node: from,
+                        index,
+                        voters: configuration.voters.iter().copied().collect(),
+                        learners: configuration.learners.iter().copied().collect(),
+                    });
+                }
+                if let Some(violation) =
+                    self.safety
+                        .configuration_event(self.now, from, event, index, &configuration)
+                {
+                    self.report(violation);
+                }
+                if event == ConfigurationEvent::Committed {
+                    self.members_committed(from, index, configuration);
+                }
+            }
             Action::Applied(entry) => {
                 self.record(Event::EntryApplied {
                     node: from,
@@ -938,9 +1202,20 @@ where
         );
     }
 
-    /// Splits the nodes into two random, non-empty groups, and schedules
-    /// the heal.
+    /// The nodes that were started and not removed, up or down.
+    fn present(&self) -> BTreeSet<NodeId> {
+        self.node_ids
+            .iter()
+            .copied()
+            .filter(|&id| self.slot(id).incarnation > 0 && !self.slot(id).removed)
+            .collect()
+    }
+
+    /// Splits the nodes into two random groups, each with a node that was
+    /// started, and schedules the heal. Nodes not started yet have a side
+    /// too, for when they are.
     fn split_the_network(&mut self) {
+        let present = self.present();
         let side = loop {
             let side: BTreeSet<NodeId> = self
                 .node_ids
@@ -948,7 +1223,7 @@ where
                 .into_iter()
                 .filter(|_| self.rng.below(2) == 0)
                 .collect();
-            if !side.is_empty() && side.len() < self.node_ids.len() {
+            if !present.is_disjoint(&side) && !present.is_subset(&side) {
                 break side;
             }
         };
@@ -958,14 +1233,13 @@ where
             .copied()
             .filter(|id| !side.contains(id))
             .collect();
-        let majority = self.node_ids.len() / 2 + 1;
         if let Some(leader) = self.current_leader() {
-            let with_leader = if side.contains(&leader) {
-                side.len()
-            } else {
-                other.len()
-            };
-            if with_leader < majority {
+            let voters = &self.members.1.voters;
+            let with_leader = voters
+                .iter()
+                .filter(|voter| side.contains(voter) == side.contains(&leader))
+                .count();
+            if with_leader <= voters.len() / 2 {
                 self.stats.leaders_cut_off += 1;
             }
         }
@@ -997,6 +1271,13 @@ where
         self.rng.between(
             self.config.min_fault_interval,
             self.config.max_fault_interval,
+        )
+    }
+
+    fn membership_interval(&mut self) -> u64 {
+        self.rng.between(
+            self.config.min_membership_interval,
+            self.config.max_membership_interval,
         )
     }
 

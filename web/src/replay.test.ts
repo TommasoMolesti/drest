@@ -13,7 +13,7 @@ import { parseTrace, TraceError } from './trace'
 import electionTrace from '../public/traces/election.jsonl?raw'
 import simulatorTrace from '../../crates/drest-sim/tests/reference/seed-42.jsonl?raw'
 
-const HEADER = '{"format":"drest-trace","version":3,"nodes":[1,2],"seed":null,"protocol":"raft"}'
+const HEADER = '{"format":"drest-trace","version":4,"nodes":[1,2],"seed":null,"protocol":"raft"}'
 
 function trace(...events: object[]) {
   return parseTrace([HEADER, ...events.map((event) => JSON.stringify(event))].join('\n'))
@@ -34,11 +34,15 @@ describe('parseTrace', () => {
     expect(() => parseTrace('{"format":"other","version":0}')).toThrow(TraceError)
   })
 
-  it('still reads version 2, which version 3 only extends', () => {
-    const old = parseTrace('{"format":"drest-trace","version":2,"nodes":[1],"seed":null,"protocol":"raft"}')
-    expect(old.header.version).toBe(2)
-    expect(() => parseTrace('{"format":"drest-trace","version":4,"nodes":[],"seed":null}')).toThrow(
-      /Unsupported trace version 4/,
+  it('still reads versions 2 and 3, which version 4 only extends', () => {
+    for (const version of [2, 3]) {
+      const old = parseTrace(
+        `{"format":"drest-trace","version":${version},"nodes":[1],"seed":null,"protocol":"raft"}`,
+      )
+      expect(old.header.version).toBe(version)
+    }
+    expect(() => parseTrace('{"format":"drest-trace","version":5,"nodes":[],"seed":null}')).toThrow(
+      /Unsupported trace version 5/,
     )
   })
 
@@ -205,6 +209,24 @@ describe('snapshotAt', () => {
   })
 })
 
+describe('membership events', () => {
+  it('describes them, and shows a removed node as down', () => {
+    const parsed = trace(
+      { t: 0, kind: 'node_started', node: 1 },
+      { t: 1, kind: 'configuration_changed', node: 1, index: 0, voters: [1, 2, 3], learners: [] },
+      { t: 2, kind: 'configuration_changed', node: 1, index: 5, voters: [1, 2, 3], learners: [4] },
+      { t: 3, kind: 'node_removed', node: 1 },
+    )
+    expect(parsed.events.slice(1).map(describeEvent)).toEqual([
+      'node 1 uses voters 1, 2, 3',
+      'node 1 uses voters 1, 2, 3, learners 4',
+      'node 1 left the cluster and stopped',
+    ])
+    expect(snapshotAt(parsed, 2).nodes[0].up).toBe(true)
+    expect(snapshotAt(parsed, 3).nodes[0].up).toBe(false)
+  })
+})
+
 describe('sample election trace', () => {
   const parsed = parseTrace(electionTrace)
 
@@ -229,7 +251,7 @@ describe('reference trace of the simulator, seed 42', () => {
   it('is read, every event described', () => {
     expect(parsed.header).toEqual({
       format: 'drest-trace',
-      version: 3,
+      version: 4,
       nodes: [1, 2, 3],
       seed: 42,
       protocol: 'naive',
