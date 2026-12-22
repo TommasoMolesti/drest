@@ -1,6 +1,6 @@
 # Milestone 5b: membership changes
 
-**Status:** approved on 2026-12-21. Changed on 2026-12-22: the id of a removed node is never used again (see [Removed nodes](#removed-nodes)).
+**Status:** approved on 2026-12-21. Changed on 2026-12-22: the id of a removed node is never used again (see [Removed nodes](#removed-nodes)), and oracle 3 says what it demands of a snapshot.
 
 The second half of milestone 5 (split from 5a by the maintainer on 2026-12-21).
 
@@ -70,7 +70,7 @@ The maintainer owns these; agents may not weaken them.
    - a voter is removed;
    - the leader removes itself;
    - the cluster reaches 5 voters, and later goes back to 3.
-3. **One change at a time:** in every run, every configuration that a node starts to use differs from the previous one it used by a single node, and has between 3 and 5 voters.
+3. **One change at a time:** in every run, every configuration that a node starts to use differs from the previous one it used by a single node, and has between 3 and 5 voters. Two cases have no such previous one: the first configuration of a node that joins, and one that comes with a snapshot, which may skip several changes. The one in a snapshot must be exactly the configuration committed as of the snapshot's last entry. A node that joined and has not applied a configuration yet may go back to knowing no members; the next one it gets then counts as its first.
 4. **Removed nodes do not disrupt:** with faults off, no node raises its term because of a request for votes from a node that is not a voter in the configuration it is using.
 5. **Progress:** with faults off and membership changes on, at least 99% of the operations sent get an answer.
 6. **The 2015 correction holds:** a scripted test drives a new leader that has not yet committed an entry of its term; it refuses a change until it has.
