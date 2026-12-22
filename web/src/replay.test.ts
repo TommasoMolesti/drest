@@ -6,11 +6,13 @@ import {
   endTime,
   eventTimes,
   hasRoles,
+  labels,
   membership,
   placesOf,
   separated,
   snapshotAt,
   violations,
+  visibleMessages,
   visibleNodes,
 } from './replay'
 import { parseTrace, TraceError } from './trace'
@@ -339,6 +341,75 @@ describe('members of the cluster', () => {
     expect(snapshotAt(split, 30).members).toEqual({ voters: [1, 2, 3], learners: [] })
   })
 
+  it('stay those of the highest term when an older leader is reported later', () => {
+    const late = run(
+      uses(0, 1, 0, [1, 2, 3]),
+      uses(0, 2, 0, [1, 2, 3]),
+      leads(10, 2, 2),
+      uses(20, 2, 7, [2, 3, 4]),
+      leads(30, 1, 1),
+    )
+    expect(snapshotAt(late, 30)).toMatchObject({ leader: 2, members: { voters: [2, 3, 4] } })
+  })
+
+  it('tell a leader that removes itself from an old one removed by the others', () => {
+    const line = (trace: ReturnType<typeof run>, time: number, id: number) => {
+      const snapshot = snapshotAt(trace, time)
+      return labels(snapshot, snapshot.nodes.find((node) => node.id === id)!, true)
+    }
+    expect(line(changing, 40, 1)).toEqual(['leader · term 1', 'applied 0'])
+    expect(line(changing, 50, 1)).toEqual(['leader, leaving · term 1', 'not a member'])
+    expect(line(changing, 60, 1)).toEqual(['removed'])
+    expect(line(changing, 30, 4)).toEqual(['learner · term 0', 'applied 0'])
+
+    const old = run(
+      start(0, 1), uses(0, 1, 0, [1, 2, 3]),
+      start(0, 2), uses(0, 2, 0, [1, 2, 3]),
+      leads(10, 1, 1),
+      leads(20, 2, 2),
+      uses(30, 2, 7, [2, 3, 4]),
+      { t: 40, kind: 'role_changed', node: 1, role: 'candidate', term: 3 },
+    )
+    expect(line(old, 20, 1)).toEqual(['leader · term 1', 'applied 0'])
+    expect(line(old, 30, 1)).toEqual(['old leader · term 1', 'not a member'])
+    expect(line(old, 40, 1)).toEqual(['candidate · term 3', 'not a member'])
+  })
+
+  it('hide messages to a removed node whose place was taken', () => {
+    const events = [
+      start(0, 1), uses(0, 1, 0, [1, 2, 3]), start(0, 2), start(0, 3),
+      uses(5, 1, 4, [2, 3, 4]),
+      { t: 10, kind: 'node_removed', node: 1 },
+      { t: 11, kind: 'message_sent', id: 1, node: 2, to: 1, type: 'RequestVote' },
+      { t: 11, kind: 'message_sent', id: 2, node: 2, to: 3, type: 'RequestVote' },
+      { t: 12, kind: 'node_started', node: 4 },
+    ]
+    const parsed = run(...events)
+    const drawn = (time: number) => {
+      const snapshot = snapshotAt(parsed, time)
+      return visibleMessages(snapshot, visibleNodes(snapshot, placesOf(parsed), true)).map((message) => message.id)
+    }
+    expect(drawn(11)).toEqual([1, 2])
+    expect(drawn(12)).toEqual([2])
+  })
+
+  it('are not taken from a node that does not know them yet', () => {
+    const joining = run(uses(0, 4, 0, []), uses(0, 1, 0, [1, 2, 3]))
+    expect(snapshotAt(joining, 0).members).toEqual({ voters: [1, 2, 3], learners: [] })
+  })
+
+  it('reuse the place that has been free for the longest', () => {
+    const two = run(
+      start(0, 1), uses(0, 1, 0, [1, 2, 3]), start(0, 2), start(0, 3),
+      uses(5, 1, 4, [1]),
+      { t: 10, kind: 'node_removed', node: 3 },
+      { t: 20, kind: 'node_removed', node: 2 },
+      start(30, 4),
+      start(40, 5),
+    )
+    expect(placesOf(two).of).toEqual(new Map([[1, 0], [2, 1], [3, 2], [4, 2], [5, 1]]))
+  })
+
   it('go back when a change leaves the leader\'s log', () => {
     const undone = run(
       uses(0, 1, 0, [1, 2, 3]),
@@ -358,5 +429,10 @@ describe('members of the cluster', () => {
     expect(snapshot.members).toBeNull()
     expect(visibleNodes(snapshot, placesOf(fixed), false)).toHaveLength(2)
     expect(membership(null, 1)).toBe('voter')
+
+    // Since version 4 every Raft run names the members it starts with.
+    const raft = run(start(0, 1), uses(0, 1, 0, [1, 2, 3, 4, 5]))
+    expect(changesMembers(raft)).toBe(false)
+    expect(placesOf(raft).size).toBe(5)
   })
 })

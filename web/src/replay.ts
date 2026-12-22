@@ -53,6 +53,8 @@ export interface Snapshot {
    * trace does not name them.
    */
   members: Members | null
+  /** The leader of the highest term so far, even if it crashed since. */
+  leader: NodeId | null
   /** Events that happened up to and including the current time. */
   past: TraceEvent[]
 }
@@ -129,7 +131,7 @@ export function snapshotAt(trace: Trace, time: number): Snapshot {
     })
   }
 
-  return { nodes: [...nodes.values()], messages, partition, members: leader?.members ?? initial, past }
+  return { nodes: [...nodes.values()], messages, partition, members: leader?.members ?? initial, leader: leader?.id ?? null, past }
 }
 
 /** What `node` is in the cluster with these members. */
@@ -138,6 +140,30 @@ export function membership(members: Members | null, node: NodeId): Membership {
     return 'voter'
   }
   return members.learners.includes(node) ? 'learner' : 'outside'
+}
+
+/** The two lines under a node: what it does, and how far it is. */
+export function labels(snapshot: Snapshot, node: NodeState, roles: boolean): string[] {
+  if (node.removed) {
+    return ['removed']
+  }
+  const member = membership(snapshot.members, node.id)
+  if (!node.up) {
+    return [member === 'learner' ? 'learner, crashed' : 'crashed']
+  }
+  if (!roles) {
+    return ['up']
+  }
+  if (member === 'outside') {
+    // A leader that removes itself leads until that is committed. One of an
+    // older term was removed by the others and does not know it.
+    const role = node.role !== 'leader' ? node.role : node.id === snapshot.leader ? 'leader, leaving' : 'old leader'
+    return [`${role} · term ${node.term}`, 'not a member']
+  }
+  return [
+    `${member === 'learner' ? 'learner' : node.role} · term ${node.term}`,
+    `applied ${node.applied}${node.snapshot > 0 ? ` · snapshot ${node.snapshot}` : ''}`,
+  ]
 }
 
 /** Whether the members of the cluster change during the trace. */
@@ -197,6 +223,12 @@ export function visibleNodes(snapshot: Snapshot, places: Places, changing: boole
     const place = places.of.get(node.id)
     return !node.removed || (!taken.has(place) && latest.get(place) === node.id)
   })
+}
+
+/** The messages to draw: those between two nodes that are drawn. */
+export function visibleMessages(snapshot: Snapshot, nodes: NodeState[]): InFlightMessage[] {
+  const drawn = new Set(nodes.map((node) => node.id))
+  return snapshot.messages.filter((message) => drawn.has(message.from) && drawn.has(message.to))
 }
 
 /** Whether `a` and `b` are on different sides of the split network. */

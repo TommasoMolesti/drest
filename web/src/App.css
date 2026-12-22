@@ -51,11 +51,11 @@ header p {
 .node.learner:not(.down) circle { fill: var(--panel); }
 .node.learner:not(.down) .node-id { fill: var(--follower); }
 .node.outside circle { fill: var(--panel); stroke: var(--down); }
-.node.outside .node-id { fill: var(--down); }
+.node.outside .node-id { fill: var(--muted); }
+.node.outside.candidate circle { stroke: var(--candidate); }
 .node.outside.leader circle { stroke: var(--leader); }
 .node.outside.leader .node-id { fill: var(--leader); }
-.node.removed { opacity: 0.45; }
-.node.removed circle { stroke-width: 1; }
+.node.removed circle { stroke-width: 1; stroke-dasharray: 2 4; }
 
 .node-id {
   fill: #fff;

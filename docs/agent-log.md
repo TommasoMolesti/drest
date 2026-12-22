@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-22: the visualizer called a removed leader "leaving"
+
+- **What went wrong:** in #47 the author agent labelled every leader outside the cluster "leader, leaving". That is right for a leader that removes itself, and wrong for one of an older term that the others removed without its knowledge. Seed 17, the run the documents recommend, shows the wrong case first. The author had looked at that run in the browser at a few chosen moments, and the label was in the drawing code, which has no tests.
+- **How it was caught:** review of #47 by the reviewer agent.
+- **Fix:** #47 tells the two apart, and the text under a node is computed outside the drawing code, with tests for both cases.
+- **Rule changed:** none. Lesson: watch the recommended run from start to end, not only at the moments it was chosen for.
+
 ## 2026-12-22: a check of the members that did not look everywhere
 
 - **What went wrong:** in #45 the author agent added a check on the members nodes use, and it skipped two cases. Raft reported the members of a leader's snapshot only when they differed from those the node used, so a snapshot that wrongly held the old ones went unseen. And an empty configuration, allowed because a node that joins knows no members, was accepted from any node, so a voter could forget them all. The check also took its limits, 3 and 5 voters, from the code it judges.

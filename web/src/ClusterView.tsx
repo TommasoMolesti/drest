@@ -1,5 +1,13 @@
 import type { NodeId } from './trace'
-import { membership, separated, visibleNodes, type Membership, type NodeState, type Places, type Snapshot } from './replay'
+import {
+  labels,
+  membership,
+  separated,
+  visibleMessages,
+  visibleNodes,
+  type Places,
+  type Snapshot,
+} from './replay'
 
 const SIZE = 480
 const CENTER = SIZE / 2
@@ -54,12 +62,9 @@ export function ClusterView({ snapshot, layout, roles, changing }: Props) {
           }),
       )}
 
-      {snapshot.messages.map((message) => {
-        const from = places.get(message.from)
-        const to = places.get(message.to)
-        if (!from || !to) {
-          return null
-        }
+      {visibleMessages(snapshot, nodes).map((message) => {
+        const from = places.get(message.from)!
+        const to = places.get(message.to)!
         const x = from.x + (to.x - from.x) * message.progress
         const y = from.y + (to.y - from.y) * message.progress
         return (
@@ -79,35 +84,14 @@ export function ClusterView({ snapshot, layout, roles, changing }: Props) {
             <text x={x} y={y + 6} className="node-id">
               {node.id}
             </text>
-            <text x={x} y={y + NODE_RADIUS + 20} className="node-label">
-              {label(node, roles, member)}
-            </text>
-            {roles && node.up && (
-              <text x={x} y={y + NODE_RADIUS + 38} className="node-label applied">
-                applied {node.applied}
-                {node.snapshot > 0 && ` · snapshot ${node.snapshot}`}
+            {labels(snapshot, node, roles).map((line, index) => (
+              <text key={index} x={x} y={y + NODE_RADIUS + 20 + 18 * index} className="node-label">
+                {line}
               </text>
-            )}
+            ))}
           </g>
         )
       })}
     </svg>
   )
-}
-
-function label(node: NodeState, roles: boolean, member: Membership): string {
-  if (node.removed) {
-    return 'removed'
-  }
-  if (!node.up) {
-    return member === 'learner' ? 'learner, crashed' : 'crashed'
-  }
-  if (!roles) {
-    return 'up'
-  }
-  // A removed leader still leads until its own removal is committed.
-  if (member === 'outside') {
-    return node.role === 'leader' ? `leader, leaving · term ${node.term}` : 'not a member'
-  }
-  return `${member === 'learner' ? 'learner' : node.role} · term ${node.term}`
 }
