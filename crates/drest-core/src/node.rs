@@ -68,6 +68,26 @@ impl Configuration {
     }
 }
 
+/// What happened to a configuration, for [`Context::configuration`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigurationEvent {
+    /// The node starts, or starts again, using it: the one its disk holds,
+    /// or an empty one if it does not know the members.
+    Started,
+    /// The node starts using it because it added its entry to the log.
+    Adopted,
+    /// The node goes back to it because a later one left the log.
+    Reverted,
+    /// A snapshot that the node just saved holds it, its own or the
+    /// leader's. This alone does not change the one the node uses.
+    Saved,
+    /// The node uses the one that came with the leader's snapshot, which may
+    /// be equal to the one it used before.
+    Installed,
+    /// The node applied its entry: it is committed.
+    Committed,
+}
+
 /// A change of the cluster's members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembershipChange {
@@ -183,6 +203,19 @@ pub trait Context<M: Message> {
     /// Reports a snapshot. A protocol that cuts its log calls it when it
     /// takes, installs or starts from a snapshot. Does nothing by default.
     fn snapshot(&mut self, _snapshot: Snapshot) {}
+
+    /// Reports that `event` happened to `configuration`, set by the log
+    /// entry at `index`; or covered by a snapshot up to `index`; or, if
+    /// `index` is 0, the one the cluster started with. A protocol whose
+    /// members change calls it for every event, in order. Does nothing by
+    /// default.
+    fn configuration(
+        &mut self,
+        _event: ConfigurationEvent,
+        _index: u64,
+        _configuration: &Configuration,
+    ) {
+    }
 }
 
 /// Protocol code: a state machine driven by events.

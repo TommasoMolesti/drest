@@ -19,8 +19,8 @@ beforeAll(() => {
 })
 
 describe('milestone 5a demo, Raft seed 42', () => {
-  it('is a version 3 trace with every event described', () => {
-    expect(demo.header.version).toBe(3)
+  it('is a version 4 trace with every event described', () => {
+    expect(demo.header.version).toBe(4)
     expect(demo.events.filter((event) => describeEvent(event) === 'unknown event')).toEqual([])
   })
 

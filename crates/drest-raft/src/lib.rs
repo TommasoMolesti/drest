@@ -57,8 +57,9 @@ pub mod log;
 use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{
-    Applied, ClientId, Command, Configuration, Context, Error, MembershipChange, Message, Node,
-    NodeId, RequestId, Response, Role, Session, SnapshotKind, StateMachine, TimerId,
+    Applied, ClientId, Command, Configuration, ConfigurationEvent, Context, Error,
+    MembershipChange, Message, Node, NodeId, RequestId, Response, Role, Session, SnapshotKind,
+    StateMachine, TimerId,
 };
 use drest_storage::{Disk, MemStorage, Storage, StorageError};
 
@@ -324,6 +325,13 @@ impl<D: Disk> RaftNode<D> {
             index: self.last_applied,
             term,
         });
+        self.report_saved(ctx);
+    }
+
+    /// Reports the configuration in the snapshot just saved.
+    fn report_saved<C: Context<RaftMessage>>(&self, ctx: &mut C) {
+        let saved = self.state.snapshot().expect("a snapshot was just saved");
+        ctx.configuration(ConfigurationEvent::Saved, saved.index, &saved.configuration);
     }
 
     /// The highest value that a majority of the voters has reached. `mine`
@@ -502,13 +510,37 @@ impl<D: Disk> RaftNode<D> {
 
     /// Appends `entry` to the leader's log, durably, and sends it.
     fn append<C: Context<RaftMessage>>(&mut self, ctx: &mut C, entry: Entry) {
-        self.state
-            .replace_from(None, &[entry])
-            .expect("the Raft log could not be written to disk");
+        self.write_entries(ctx, None, &[entry]);
         for peer in self.peers(ctx.id()) {
             self.send_entries(ctx, peer);
         }
         self.advance_commit(ctx);
+    }
+
+    /// Removes the entries from `truncate` on, if given, adds `entries`, and
+    /// reports the configurations this node uses because of it.
+    fn write_entries<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        truncate: Option<u64>,
+        entries: &[Entry],
+    ) {
+        let used = self.state.configuration_index();
+        self.state
+            .replace_from(truncate, entries)
+            .expect("the Raft log could not be written to disk");
+        if let Some(from) = truncate
+            && used >= from
+        {
+            let (index, configuration) = self.state.configuration_entry_at(from - 1);
+            ctx.configuration(ConfigurationEvent::Reverted, index, configuration);
+        }
+        let first = self.state.last_index() + 1 - entries.len() as u64;
+        for (index, entry) in (first..).zip(entries) {
+            if let Some(configuration) = &entry.configuration {
+                ctx.configuration(ConfigurationEvent::Adopted, index, configuration);
+            }
+        }
     }
 
     /// Appends an entry that makes `configuration` the cluster's, and
@@ -784,6 +816,7 @@ impl<D: Disk> RaftNode<D> {
                 }
             }
             if let Some(configuration) = &entry.configuration {
+                ctx.configuration(ConfigurationEvent::Committed, index, configuration);
                 self.answer_changes(ctx, configuration);
             }
             if index.is_multiple_of(SNAPSHOT_INTERVAL) {
@@ -840,6 +873,12 @@ impl<D: Disk> RaftNode<D> {
                 index,
                 term: snapshot_term,
             });
+            self.report_saved(ctx);
+            // If the log goes on after the snapshot with a later
+            // configuration, the node still uses that one.
+            if self.state.configuration_index() == index {
+                ctx.configuration(ConfigurationEvent::Installed, index, self.configuration());
+            }
         }
         ctx.send(
             from,
@@ -994,9 +1033,7 @@ impl<D: Disk> RaftNode<D> {
                 }
             }
         }
-        self.state
-            .replace_from(truncate, &entries[first_new..])
-            .expect("the Raft log could not be written to disk");
+        self.write_entries(ctx, truncate, &entries[first_new..]);
 
         let last_new = prev_index + entries.len() as u64;
         if commit > self.commit_index {
@@ -1061,6 +1098,11 @@ impl<D: Disk> Node for RaftNode<D> {
                 term: snapshot.term,
             });
         }
+        ctx.configuration(
+            ConfigurationEvent::Started,
+            self.state.configuration_index(),
+            self.configuration(),
+        );
         self.reset_election_timer(ctx);
     }
 

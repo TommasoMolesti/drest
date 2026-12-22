@@ -47,7 +47,7 @@ fn the_trace_follows_the_settings() {
     assert_eq!(
         lines.next(),
         Some(
-            r#"{"format":"drest-trace","version":3,"nodes":[1,2,3,4],"seed":5,"protocol":"naive"}"#
+            r#"{"format":"drest-trace","version":4,"nodes":[1,2,3,4],"seed":5,"protocol":"naive"}"#
         )
     );
     let mut last = 0;

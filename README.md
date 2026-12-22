@@ -65,6 +65,7 @@ The deterministic simulator runs a whole cluster from a seed. It runs Raft by de
 $ cargo run -p drest-sim -- --seed 42 --trace run.jsonl
 $ cargo run -p drest-sim -- --seeds 0..1000
 $ cargo run -p drest-sim -- --seeds 0..1000 --protocol naive
+$ cargo run -p drest-sim -- --seeds 0..1000 --membership
 ```
 
 The same seed always gives the same run, byte for byte. The visualizer runs the same simulator in the browser, compiled to WebAssembly, lets you pick the protocol, and can search for a seed that breaks a check (needs Node.js and `wasm-pack`, see [`web/README.md`](web/README.md)):

@@ -1,10 +1,10 @@
-//! Writes runs in the trace format, version 3 (`docs/trace-format.md`).
+//! Writes runs in the trace format, version 4 (`docs/trace-format.md`).
 
 use drest_core::NodeId;
 use serde::Serialize;
 
 /// Version of the trace format this simulator writes.
-pub const TRACE_VERSION: u32 = 3;
+pub const TRACE_VERSION: u32 = 4;
 
 /// One event of a trace, without its time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -72,6 +72,17 @@ pub enum Event {
     /// `node` replaced its state with the leader's snapshot up to the entry
     /// at `index`, of `term`.
     SnapshotInstalled { node: NodeId, index: u64, term: u64 },
+    /// `node` starts to use another configuration, set by the entry at
+    /// `index`.
+    ConfigurationChanged {
+        node: NodeId,
+        index: u64,
+        voters: Vec<NodeId>,
+        learners: Vec<NodeId>,
+    },
+    /// The simulator stops `node`, removed from the cluster, and wipes its
+    /// disk.
+    NodeRemoved { node: NodeId },
     /// The checker found a problem.
     Violation { description: String },
 }
@@ -218,6 +229,16 @@ mod tests {
             },
         );
         trace.push(
+            5,
+            &Event::ConfigurationChanged {
+                node: 1,
+                index: 7,
+                voters: vec![1, 2, 3],
+                learners: vec![4],
+            },
+        );
+        trace.push(6, &Event::NodeRemoved { node: 2 });
+        trace.push(
             6,
             &Event::Violation {
                 description: "lost write".into(),
@@ -226,7 +247,7 @@ mod tests {
         assert_eq!(
             trace.into_text(),
             concat!(
-                r#"{"format":"drest-trace","version":3,"nodes":[1,2],"seed":42,"protocol":"naive"}"#,
+                r#"{"format":"drest-trace","version":4,"nodes":[1,2],"seed":42,"protocol":"naive"}"#,
                 "\n",
                 r#"{"t":0,"kind":"node_started","node":1}"#,
                 "\n",
@@ -245,6 +266,10 @@ mod tests {
                 r#"{"t":5,"kind":"snapshot_taken","node":1,"index":100,"term":2}"#,
                 "\n",
                 r#"{"t":5,"kind":"snapshot_installed","node":2,"index":100,"term":2}"#,
+                "\n",
+                r#"{"t":5,"kind":"configuration_changed","node":1,"index":7,"voters":[1,2,3],"learners":[4]}"#,
+                "\n",
+                r#"{"t":6,"kind":"node_removed","node":2}"#,
                 "\n",
                 r#"{"t":6,"kind":"violation","description":"lost write"}"#,
                 "\n",

@@ -308,11 +308,21 @@ impl<D: Disk> DurableState<D> {
     ///
     /// If `index` is before the snapshot.
     pub fn configuration_at(&self, index: u64) -> &Configuration {
+        self.configuration_entry_at(index).1
+    }
+
+    /// The configuration as of the entry at `index`, with the index that
+    /// [`DurableState::configuration_index`] gives for it.
+    ///
+    /// # Panics
+    ///
+    /// If `index` is before the snapshot.
+    pub fn configuration_entry_at(&self, index: u64) -> (u64, &Configuration) {
         self.configurations
             .range(..=index)
             .next_back()
+            .map(|(&index, configuration)| (index, configuration))
             .expect("the snapshot does not cover the index")
-            .1
     }
 
     /// Writes the members the cluster starts with, durably. For a new disk

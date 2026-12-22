@@ -143,6 +143,7 @@ function applyToNode(nodes: Map<NodeId, NodeState>, event: TraceEvent) {
       node.applied = node.snapshot
       break
     case 'node_crashed':
+    case 'node_removed':
       node.up = false
       break
     case 'role_changed':
@@ -214,6 +215,15 @@ export function describe(event: TraceEvent): string {
       return `node ${event.node} took a snapshot up to entry ${event.index} (term ${event.term})`
     case 'snapshot_installed':
       return `node ${event.node} installed the leader's snapshot up to entry ${event.index} (term ${event.term})`
+    case 'configuration_changed': {
+      if (event.voters.length === 0) {
+        return `node ${event.node} does not know the members`
+      }
+      const learners = event.learners.length === 0 ? '' : `, learners ${event.learners.join(', ')}`
+      return `node ${event.node} uses voters ${event.voters.join(', ')}${learners}`
+    }
+    case 'node_removed':
+      return `node ${event.node} left the cluster and stopped`
     case 'network_partitioned':
       return `network split: ${event.groups.map((group) => `{${group.join(', ')}}`).join(' | ')}`
     case 'network_healed':

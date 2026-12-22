@@ -1,10 +1,13 @@
-{"format":"drest-trace","version":3,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
+{"format":"drest-trace","version":4,"nodes":[1,2,3],"seed":42,"protocol":"raft"}
 {"t":0,"kind":"node_started","node":1}
 {"t":0,"kind":"role_changed","node":1,"role":"follower","term":0}
+{"t":0,"kind":"configuration_changed","node":1,"index":0,"voters":[1,2,3],"learners":[]}
 {"t":0,"kind":"node_started","node":2}
 {"t":0,"kind":"role_changed","node":2,"role":"follower","term":0}
+{"t":0,"kind":"configuration_changed","node":2,"index":0,"voters":[1,2,3],"learners":[]}
 {"t":0,"kind":"node_started","node":3}
 {"t":0,"kind":"role_changed","node":3,"role":"follower","term":0}
+{"t":0,"kind":"configuration_changed","node":3,"index":0,"voters":[1,2,3],"learners":[]}
 {"t":11,"kind":"client_request","node":1,"id":1,"client":1,"seq":1,"op":"get","key":"k2"}
 {"t":17,"kind":"client_response","node":1,"id":1,"ok":false}
 {"t":18,"kind":"client_request","node":1,"id":2,"client":3,"seq":1,"op":"put","key":"k3","value":"v1"}
