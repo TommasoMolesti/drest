@@ -47,7 +47,8 @@ A leader that removes itself keeps leading until that entry commits, without cou
 
 - Membership changes are a new kind of fault, chosen at random by the seed like crashes and network splits: about once a second, the simulator asks the node it believes to be the leader to add a new node, with the next unused id, or to remove a member, chosen at random. It waits for the answer, or for a timeout, before asking for another change.
 - Clients send requests only to nodes the simulator believes to be members.
-- The trace header still lists every node that can exist in the run: nodes 1 to 3, and one more for each simulated second, the most that can be added.
+- The trace header still lists every node that can exist in the run. With membership changes on, those are nodes 1 to 3 and one new id for each simulated second; once the simulator has used them all, it only removes nodes.
+- The simulator never starts an empty disk under an id that was used before. The leader's refusal alone is not enough: the empty node would already answer members that missed its removal.
 - Naive replication does not support membership changes; its runs keep a fixed cluster.
 
 ### Traces
