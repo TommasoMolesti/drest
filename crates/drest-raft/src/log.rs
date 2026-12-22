@@ -580,17 +580,17 @@ mod tests {
 
     #[test]
     fn a_torn_last_record_is_dropped_and_cut_off() {
-        for keep in 1..HEADER + 20 {
+        let mut bytes = Vec::new();
+        encode(&Record::Append { entry: entry(1, 1) }, &mut bytes);
+        for keep in 1..bytes.len() {
             let mut disk = MemDisk::new();
             let mut state = DurableState::open(&mut disk).unwrap();
             state.set_vote(1, None).unwrap();
             drop(state);
             let synced = disk.file_len(FILE).unwrap();
             // A write that was never synced, cut short by a power loss.
-            let mut bytes = Vec::new();
-            encode(&Record::Append { entry: entry(1, 1) }, &mut bytes);
             disk.append(FILE, &bytes).unwrap();
-            disk.crash(|unsynced| keep.min(unsynced - 1));
+            disk.crash(|_| keep);
 
             let mut state = DurableState::open(&mut disk).unwrap();
             assert_eq!((state.term(), state.last_index()), (1, 0), "keep {keep}");
@@ -671,6 +671,18 @@ mod tests {
             damaged[offset] ^= 0xff;
             let error = open_log(&damaged).expect_err("a damaged header");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "byte {offset}");
+        }
+    }
+
+    #[test]
+    fn a_last_record_with_a_damaged_payload_is_dropped() {
+        let (bytes, last) = three_records();
+        for offset in last + HEADER..bytes.len() {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 0xff;
+            let mut state = open_log(&damaged).unwrap();
+            assert_eq!(state.last_index(), 1, "byte {offset}");
+            assert_eq!(disk_len(&mut state), last, "byte {offset}");
         }
     }
 

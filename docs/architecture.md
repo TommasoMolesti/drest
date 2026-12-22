@@ -240,6 +240,7 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 - The members of a cluster are fixed for a run. [Milestone 5b](milestones/m5b-membership-changes.md) changes this.
 - Client sessions are never deleted.
 - Damage to the payload of the very last record of `raft.log`, or records at its end overwritten with zeros, look the same as an interrupted write, so they are dropped without an error. The LSM-tree's log has the same limit.
+- After a power failure, a node can refuse to start, without losing data, if the file system leaves the first bytes of an interrupted write followed by zeros. Both logs recognize zeros only when they begin where a record would. The simulated disk never leaves zeros.
 - Only the leader answers reads.
 - There are no range scans, no transactions and no sharding.
 
