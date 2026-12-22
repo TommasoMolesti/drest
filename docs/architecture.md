@@ -154,6 +154,7 @@ Nodes can be added to a cluster and removed from it, one at a time, while it wor
 - **Adding a node** takes two entries. The first makes it a learner. Once it holds everything that was committed when it was added, the second makes it a voter. Without the first step, an empty node would count for majorities while it cannot help yet.
 - **Removing a node** takes one entry. A leader that removes itself leads until that entry is committed, without counting itself, then steps down, and the others elect a new leader.
 - **One change at a time.** With one node of difference, any majority of the old members and any majority of the new ones share a node, so there can never be two leaders in a term. The leader answers **busy** while a change is not committed, and until it has committed an entry of its own term: before that, it may not know of a change made by an earlier leader.
+- **An id is used once.** A node removed from the cluster never comes back with its old id. It would have an empty disk and no memory of the votes it gave, while a member that missed its removal still counted on it: two leaders could be elected. It joins again as a new node, with an id higher than any used before.
 - **Between 3 and 5 voters.** The leader refuses a change that would leave fewer or more.
 - **Votes are ignored while the leader works.** A removed node may not know it was removed, and it hears nothing any more, so it could keep asking for votes and disturb the cluster. A leader, and a node that heard from its leader less than 150 ms ago, do not react to requests for votes.
 

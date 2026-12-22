@@ -283,6 +283,7 @@ fn a_node_that_joins_waits_and_never_starts_an_election() {
         let learner = Configuration {
             voters: BTreeSet::from([1, 2, 3]),
             learners: BTreeSet::from([4]),
+            highest_id: 4,
         };
         node.on_message(
             world,
@@ -572,18 +573,27 @@ fn removing_a_learner_answers_the_request_that_added_it() {
 }
 
 #[test]
-fn a_node_can_come_back_with_an_empty_disk() {
+fn a_removed_node_comes_back_only_with_a_new_id() {
     let mut c = Cluster::new(4);
     for _ in 0..3 {
         c.put(1);
     }
     c.settle();
     assert_eq!(c.change(1, MembershipChange::Remove(4)), DONE);
-    c.join(4);
-    assert_eq!(c.change(1, ADD_4), DONE);
+    assert_eq!(c.change(1, ADD_4), REFUSED);
+    c.join(5);
+    assert_eq!(c.change(1, MembershipChange::Add(5)), DONE);
     c.beat(1);
-    assert_eq!(c.members(4), (vec![1, 2, 3, 4], vec![]));
-    assert_eq!(c.node(4).last_applied(), c.node(1).last_applied());
+    assert_eq!(c.members(5), (vec![1, 2, 3, 5], vec![]));
+    assert_eq!(c.node(5).last_applied(), c.node(1).last_applied());
+    // Every leader remembers, and so does a removed learner's id.
+    c.ask(1, 50, MembershipChange::Add(7)); // Never started.
+    c.settle();
+    assert_eq!(c.change(1, MembershipChange::Remove(7)), DONE);
+    c.elect(2);
+    for id in [4, 6, 7] {
+        assert_eq!(c.change(2, MembershipChange::Add(id)), REFUSED, "node {id}");
+    }
 }
 
 #[test]
@@ -890,6 +900,7 @@ fn a_node_that_does_not_know_the_members_takes_no_snapshot() {
     let learner = Configuration {
         voters: BTreeSet::from([1, 2, 3]),
         learners: BTreeSet::from([4]),
+        highest_id: 4,
     };
     let mut entries = vec![Entry::empty(1); SNAPSHOT_INTERVAL as usize];
     entries.push(Entry::configuration(1, learner));

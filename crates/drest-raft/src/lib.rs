@@ -49,7 +49,8 @@
 //!   commits, without counting itself, and then steps down. A node that
 //!   heard from its leader less than the shortest election timeout ago
 //!   ignores requests for votes, so that a removed node that does not know
-//!   it was removed cannot depose the leader.
+//!   it was removed cannot depose the leader. The id of a removed node is
+//!   never used again: whoever comes back does so as a new node.
 
 pub mod log;
 
@@ -214,6 +215,9 @@ impl<D: Disk> RaftNode<D> {
     /// On a new disk the node knows no members: it waits, without ever
     /// starting an election, until the leader of the cluster it joins sends
     /// it the log.
+    ///
+    /// Never open an empty disk under the id of a node that was ever a
+    /// member: members that missed its removal would trust its answers.
     pub fn open(disk: D) -> Result<Self, StorageError> {
         let state = DurableState::open(disk)?;
         let (machine, sessions) = match state.snapshot() {
@@ -357,7 +361,9 @@ impl<D: Disk> RaftNode<D> {
 
     /// The other members, which get the log: voters and learners.
     fn peers(&self, me: NodeId) -> Vec<NodeId> {
-        let Configuration { voters, learners } = self.configuration();
+        let Configuration {
+            voters, learners, ..
+        } = self.configuration();
         voters
             .union(learners)
             .copied()
@@ -512,8 +518,7 @@ impl<D: Disk> RaftNode<D> {
         ctx: &mut C,
         configuration: Configuration,
     ) {
-        // A node that leaves may come back later with an empty disk: forget
-        // what it held.
+        // Forget the nodes that leave: they never come back.
         self.next_index.retain(|n, _| configuration.contains(*n));
         self.match_index.retain(|n, _| configuration.contains(*n));
         self.round_acked.retain(|n, _| configuration.contains(*n));
@@ -1177,7 +1182,11 @@ impl<D: Disk> Node for RaftNode<D> {
         let mut next = self.configuration().clone();
         let allowed = match change {
             MembershipChange::Add(node) => {
-                let new = !next.contains(node);
+                // A node that comes back has forgotten its votes and its log,
+                // but a member that missed its removal would still count it.
+                // With a new id, nobody takes it for the old one.
+                let new = node > next.highest_id;
+                next.highest_id = node;
                 next.learners.insert(node);
                 // Every learner is going to be a voter.
                 let voters = next.voters.len() + next.learners.len();

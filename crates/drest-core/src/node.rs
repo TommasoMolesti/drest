@@ -46,13 +46,18 @@ pub struct Configuration {
     /// The nodes that receive the log but neither vote nor count, while
     /// they catch up.
     pub learners: BTreeSet<NodeId>,
+    /// The highest id a member ever had, here or in an earlier
+    /// configuration. A node that is added needs a higher one.
+    pub highest_id: NodeId,
 }
 
 impl Configuration {
     /// A configuration of `voters`, with no learners.
     pub fn of_voters(voters: impl IntoIterator<Item = NodeId>) -> Self {
+        let voters: BTreeSet<NodeId> = voters.into_iter().collect();
         Self {
-            voters: voters.into_iter().collect(),
+            highest_id: voters.last().copied().unwrap_or(0),
+            voters,
             learners: BTreeSet::new(),
         }
     }
@@ -66,7 +71,8 @@ impl Configuration {
 /// A change of the cluster's members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembershipChange {
-    /// Make a node, started with an empty disk, a voter.
+    /// Make a node, started with an empty disk, a voter. Its id must be
+    /// higher than that of every node that was ever a member.
     Add(NodeId),
     /// Remove a voter or a learner.
     Remove(NodeId),

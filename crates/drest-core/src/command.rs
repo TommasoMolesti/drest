@@ -78,7 +78,8 @@ pub enum Error {
     /// later may work.
     Busy,
     /// The change of members is not allowed: it would leave too few or too
-    /// many voters, or it adds a member or removes a node that is not one.
+    /// many voters, it adds a node whose id is not new, or it removes a node
+    /// that is not a member.
     ChangeRefused,
 }
 
