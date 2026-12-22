@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-22: two wrong explanations in the guided tour
+
+- **What went wrong:** in #48 the author agent wrote that an entry stored by a majority is committed, and that a leader followed by a majority has current data. Both leave out a condition: the entry must be of the leader's own term, and a new leader must first commit one. The code and `docs/architecture.md` were right; the tour simplified them until they were false, and its own stop 3 contradicted the first.
+- **How it was caught:** review of #48 by the reviewer agent, which compared each claim with the code and found the second case in a run that the tour itself uses.
+- **Fix:** #48 states both conditions, and stop 5 shows the case in that run.
+- **Rule changed:** none. Lesson: a simplification may leave something out only if it says so.
+
 ## 2026-12-22: the visualizer called a removed leader "leaving"
 
 - **What went wrong:** in #47 the author agent labelled every leader outside the cluster "leader, leaving". That is right for a leader that removes itself, and wrong for one of an older term that the others removed without its knowledge. Seed 17, the run the documents recommend, shows the wrong case first. The author had looked at that run in the browser at a few chosen moments, and the label was in the drawing code, which has no tests.

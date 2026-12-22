@@ -32,7 +32,17 @@ Now see how a leader makes sure. **Raft**, seed **42**, 197 ms:
 | 201 ms | Both reply. |
 | 202 ms | The first reply arrives. With itself, that is a majority: node 2 answers. |
 
-If a majority still follows it, then no other leader had been elected when the question arrived. So its data was current. This is called **ReadIndex**.
+If a majority still follows it, then no newer leader had been elected when the question arrived. So nobody else can have confirmed a write that it does not know about.
+
+One gap is left. A leader **just elected** has every confirmed entry in its log, but it may not know yet that the last ones *are* confirmed, so it has not applied them. In stop 3 you saw this: node 1 led from 5233 ms, and only at 5245 ms applied entry 143, which the old leader had already confirmed to a client at 5003 ms. Reading in between would have given an old value.
+
+So a leader answers a read only when three things are true:
+
+1. it has committed an entry of its **own term**, the empty one from stop 3, so it knows where the confirmed entries end;
+2. a majority says that it still leads;
+3. it has applied everything that was confirmed when the question arrived.
+
+This is called **ReadIndex**.
 
 ## Experiment 2: three requests, one write
 

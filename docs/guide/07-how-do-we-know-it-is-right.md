@@ -13,7 +13,7 @@ In Drest there is a second problem. The code was written by AI agents, and the p
 - **Rare becomes ordinary.** Something breaks every second or less, and ten simulated seconds take a few milliseconds.
 - **Every bug can be repeated.** You have used this all along: seed 1 does the same thing on your machine as on mine.
 
-Then **judges** watch each run. They know nothing about how Raft works. They only know what must never happen: two leaders in a term, two nodes with different entries at the same number, a confirmed write gone. At the end, the strictest one takes every question and answer the clients saw and looks for *some* order, on a single imaginary machine, that explains them all. If there is none, the cluster was not linearizable.
+Then **judges** watch each run. They do not care how the nodes decided. They know what must never happen: two leaders in a term, two nodes with different entries at the same number, a confirmed write gone. At the end, the strictest one, which knows nothing about Raft at all, takes every question and answer the clients saw and looks for *some* order, on a single imaginary machine, that explains them all. If there is none, the cluster was not linearizable.
 
 ## Experiment 1: the judges at work
 
@@ -47,13 +47,13 @@ git restore crates/drest-raft/src/lib.rs
 
 Here is the honest part. A judge is code too, and agents wrote it. Several times one was found with a blind spot: it looked right, all was green, and a real bug would have passed. The [agent log](../agent-log.md) lists each case.
 
-What found them was the same trick you just used. **Put a bug in on purpose, and see whether anybody notices.** The reviewer agent does this on every important change. When nobody notices, the bug is in the judge.
+Some were found by reading. Others were found with the same trick you just used: **put a bug in on purpose, and see whether anybody notices.** When nobody does, the judge has a hole. The reviewer agent has caught several that way.
 
 ## The choice
 
 | | Gained | Given up |
 | --- | --- | --- |
-| The simulator before Raft ([ADR 4](../adr/0004-build-the-simulator-before-raft.md)) | Not one line of Raft was written without a judge in place | Three milestones before there was anything to show |
+| The simulator before Raft ([ADR 4](../adr/0004-build-the-simulator-before-raft.md)) | Not one line of Raft was written without a judge in place | No Raft for the first three milestones |
 | Everything random comes from the seed | Every failure can be repeated exactly | Strict rules for the code: no real clock, no threads |
 | The human owns the rules, agents own the code ([ADR 2](../adr/0002-humans-own-specs-agents-own-code.md)) | Correctness does not depend on reading the code | It depends on the rules being right. A wrong rule is followed faithfully |
 
@@ -73,7 +73,7 @@ Because the same seed would then give a different run each time, and a bug found
 
 <details><summary>Answer</summary>
 
-Not from the colour of the tests: they are green. That is why changing a rule needs a separate pull request that says so, which only you can approve. It is also why it is worth asking of any green result: "would it be red if the code were wrong?"
+Not from the colour of the tests: they are green. That is why changing a rule needs a separate pull request that says so, which only the maintainer can approve. It is also why it is worth asking of any green result: "would it be red if the code were wrong?"
 
 </details>
 

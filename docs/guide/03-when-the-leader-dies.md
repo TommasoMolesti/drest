@@ -96,7 +96,7 @@ Neither side has 3 of 4, so nothing is confirmed anywhere until it heals. One mo
 
 <details><summary>Answer</summary>
 
-Yes, and it keeps them: they get committed. The client was never told "ok", but it was never told "no" either. An unanswered write may or may not have happened, and both are honest. That is why clients need stop 5.
+Yes. It keeps them, and they are committed together with its own first entry. If it fails before that, a later leader may keep them or replace them. The client was never told "ok", but it was never told "no" either. An unanswered write may or may not have happened, and both are honest. That is why clients need stop 5.
 
 </details>
 

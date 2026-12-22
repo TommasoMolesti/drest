@@ -53,7 +53,7 @@ Jump from 3 to 5 at once, and it fails: 2 of the old 3, and 3 of the new 5, can 
 | | Gained | Given up |
 | --- | --- | --- |
 | One node at a time | Simple rules, and the overlap is guaranteed | Going from 3 to 5 takes two changes, with 4 voters in between. Raft has another way, *joint consensus*, that changes many at once and is harder to get right |
-| New nodes learn before they vote | A new node never slows the cluster down | Adding takes two steps |
+| New nodes learn before they vote | A new node counts for majorities only once it has caught up, or nearly: it does so in one round, so on a busy cluster it may still be a little behind | Adding takes two steps |
 | **A removed node's number is never used again** | No node returns having forgotten its vote | A machine that comes back needs a new number |
 | 3 to 5 voters | At least one failure is always survived | No larger clusters |
 

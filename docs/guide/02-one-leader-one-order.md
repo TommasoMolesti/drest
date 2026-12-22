@@ -45,7 +45,7 @@ entry    (empty)  k0 = v2    k3 = v1
 ```
 
 - **One node, the leader, decides what comes next.** It gives each operation the next number and sends it to the others.
-- An entry stored by a majority is **committed**: it will never change.
+- Once a majority has stored an entry of the current leader's term, that entry is **committed**, and so are all those before it: they will never change. (Why "of the current leader's term"? There is a trap here, and stop 3 explains it.)
 - Every node **applies** committed entries, strictly in order, to its own copy of the data. Same operations, same order, same result.
 
 So the hard question, "do we have the same data?", becomes an easy one: "how far along the same list are you?" That is the `applied` number under each node.
