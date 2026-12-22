@@ -1,6 +1,6 @@
 # Milestone 4: Raft, basic
 
-**Status:** approved on 2026-12-21.
+**Status:** done on 2026-12-21.
 
 ## Goal
 
@@ -42,6 +42,8 @@ Raft follows the extended paper by Ongaro and Ousterhout, "In Search of an Under
 
 ### Durability
 
+> Extended in [milestone 5a](m5a-linearizable-reads-and-snapshots.md#snapshots): a restarted node starts from its last snapshot.
+
 - Every node keeps its current term, its vote and its log on its own simulated disk, in an append-only file with a length and a checksum per record, as the write-ahead log of milestone 2 does.
 - A node syncs these to disk **before** it sends anything that depends on them: a vote, an acknowledgement of entries, or the leader's own count of its copy. A power loss can therefore never make a node forget a vote or an entry it has acknowledged.
 - The commit index and the state machine are not saved: after a restart, the node learns the commit index from the leader and rebuilds its state machine by applying the committed log from the start. Snapshots, which let the log be cut and the state machine be kept on disk, come in milestone 5.
@@ -54,6 +56,8 @@ Raft follows the extended paper by Ongaro and Ousterhout, "In Search of an Under
 - Sessions never expire in this milestone: the simulated clients are few and the runs short.
 
 ### Reads
+
+> Replaced in [milestone 5a](m5a-linearizable-reads-and-snapshots.md#reads-readindex-thesis-section-64): reads no longer go through the log.
 
 - A `get` goes through the log like a write: it is committed and applied in order, and answered from the state machine at that point. This is slow but always correct, even when an old leader is cut off from the others. Faster reads that skip the log come in milestone 5.
 
@@ -126,6 +130,6 @@ Three pull requests, each working on its own:
 
 ## Done when
 
-- [ ] The oracle above is implemented and passes in CI.
-- [ ] The demo works by hand: in the visualizer, a Raft run shows a leader crash followed by a new election with no violation, and switching to naive replication lets **Find a bug** find a lost write again.
-- [ ] The issues for this milestone, issue #19 included, are closed by pull requests that went through the review flow.
+- [x] The oracle above is implemented and passes in CI.
+- [x] The demo works by hand: in the visualizer, a Raft run shows a leader crash followed by a new election with no violation, and switching to naive replication lets **Find a bug** find a lost write again.
+- [x] The issues for this milestone, issue #19 included, are closed by pull requests that went through the review flow.

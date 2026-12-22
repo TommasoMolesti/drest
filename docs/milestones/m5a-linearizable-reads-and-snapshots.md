@@ -1,6 +1,6 @@
 # Milestone 5a: linearizability, snapshots and fast reads
 
-**Status:** approved on 2026-12-21.
+**Status:** done on 2026-12-21.
 
 Milestone 5 of the roadmap is split in two (decided by the maintainer on 2026-12-21): **5a**, this one, and **5b**, membership changes, which gets its own spec once 5a is done.
 
@@ -82,6 +82,6 @@ Four pull requests, each working on its own:
 
 ## Done when
 
-- [ ] The oracle above is implemented and passes in CI.
-- [ ] The demo works by hand in the visualizer.
-- [ ] The issues for this milestone are closed by pull requests that went through the review flow.
+- [x] The oracle above is implemented and passes in CI.
+- [x] The demo works by hand in the visualizer.
+- [x] The issues for this milestone are closed by pull requests that went through the review flow.

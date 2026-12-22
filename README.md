@@ -10,9 +10,24 @@
 ## What it is
 
 - **Replicated with Raft.** A cluster of nodes elects a leader and agrees on a single ordered log of operations, so data survives the loss of a minority of nodes.
-- **Stored in an LSM-tree.** Each node persists data with a write-ahead log, an in-memory memtable and immutable sorted files merged by compaction.
-- **Tested by deterministic simulation.** The whole cluster runs inside a simulator that controls the network, the disks and the clock. The simulator injects failures (crashes, partitions, slow or lost messages, disk errors), and the same seed always replays the same run, so every bug it finds can be reproduced exactly.
+- **Durable.** Each Raft node keeps its log and snapshots on disk and its data in memory, rebuilt from them after a crash. A single node run with `drest --data-dir` keeps its data in an LSM-tree: a write-ahead log, an in-memory memtable and immutable sorted files merged by compaction. The two are not connected yet ([ADR 14](docs/adr/0014-keep-raft-state-in-memory-for-now.md)).
+- **Tested by deterministic simulation.** The whole cluster runs inside a simulator that controls the network, the disks and the clock. The simulator injects failures (crashes, power loss, partitions, slow or lost messages), and the same seed always replays the same run, so every bug it finds can be reproduced exactly.
 - **Visible in the browser.** The simulator compiles to WebAssembly and runs in a web visualizer: you can watch the nodes, break them and see the cluster recover.
+
+The cluster runs only inside the simulator for now: there is no network server yet.
+
+## Documentation
+
+Read [`docs/architecture.md`](docs/architecture.md) first: it explains how everything works today, from the crates to a write end to end, with a glossary. Then, as needed:
+
+| Document | What it answers |
+| --- | --- |
+| [Architecture decision records](docs/adr/) | Why it was done this way |
+| [Milestones](docs/milestones/) | What each step had to do, and the tests that decide it is correct |
+| [Roadmap](docs/roadmap.md) | What comes next |
+| [Trace format](docs/trace-format.md) | What a recorded run contains |
+| [Workflow](docs/workflow.md) and [review](docs/review.md) | How a change gets to `main` |
+| [Agent log](docs/agent-log.md) | What the agents got wrong and how it was caught |
 
 ## How it is built
 

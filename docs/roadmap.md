@@ -15,13 +15,14 @@ The simulator comes **before** Raft: agents must never write consensus code with
 | 5b | Membership changes | Adding and removing one node at a time | The cluster grows and shrinks while serving traffic | The linearizability checker, with members changing during the run |
 | 6 | Showcase | Public visualizer, write-ups, case study | Anyone can open the page, pick a seed and break the cluster | People understand it |
 
-Milestone details live in [`milestones/`](milestones/). Architecture decision records live in [`adr/`](adr/).
+How the result works today is in [`architecture.md`](architecture.md). Milestone details live in [`milestones/`](milestones/). Architecture decision records live in [`adr/`](adr/).
 
 ## Later, if it is still fun
 
 Ideas we do not want to forget, in no particular order. None of these is planned yet.
 
 - **Sharding (multi-Raft):** split the key space across several Raft groups.
+- **Raft on the LSM-tree:** keep the state machine of a Raft node in the storage engine of milestone 2 instead of in memory ([ADR 14](adr/0014-keep-raft-state-in-memory-for-now.md)).
 - **Transactions** across keys in different shards.
 - **Long simulation runs** on a schedule (nightly, millions of seeds) with a dashboard of findings.
 - **Bug museum:** every real bug the simulator found, with its seed, replayable in the visualizer.

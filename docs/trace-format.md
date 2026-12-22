@@ -1,6 +1,6 @@
 # Trace format
 
-**Version:** 2
+**Version:** 3
 
 A trace records one simulation run, event by event. The simulator writes it; the visualizer and humans read it. Encoding decided in [ADR 11](adr/0011-encode-traces-as-json-lines.md).
 

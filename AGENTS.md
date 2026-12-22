@@ -1,6 +1,6 @@
 # Agent guidelines
 
-Drest is written by LLM agents. These rules apply to every agent that works on this repository. Read them before every task, together with the issue you are working on and the [architecture decision records](docs/adr/).
+Drest is written by LLM agents. These rules apply to every agent that works on this repository. Read them before every task, together with [`docs/architecture.md`](docs/architecture.md), the issue you are working on and the [architecture decision records](docs/adr/).
 
 ## Ownership
 
@@ -30,6 +30,7 @@ Drest will run inside a deterministic simulator ([ADR 4](docs/adr/0004-build-the
 
 - `cargo fmt --all` and `cargo clippy --all-targets -- -D warnings` must pass.
 - `unsafe` code requires an ADR.
+- A change that makes [`docs/architecture.md`](docs/architecture.md) wrong updates it in the same pull request.
 - Every change ships with tests. A bug fix ships with a test that fails without the fix.
 - New dependencies must be widely used and maintained; say why in the pull request.
 
