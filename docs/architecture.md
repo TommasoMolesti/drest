@@ -141,7 +141,7 @@ Rounds are numbered, and one round can confirm many waiting reads.
 
 ### Snapshots
 
-Without snapshots the log would grow forever. After applying every 100th entry, a node saves a **snapshot**: all keys and values, the client sessions, and the index and term of the last entry included. Then it removes those entries from its log. Each node does this on its own.
+Without snapshots the log would grow forever. After applying every 100th entry, a node saves a **snapshot**: all keys and values, the client sessions, and the index and term of the last entry included. (A node that has just joined and does not know the members yet skips it and takes the next one.) Then it removes those entries from its log. Each node does this on its own.
 
 A follower that needs entries the leader has already removed gets the leader's whole snapshot, in one `InstallSnapshot` message.
 
