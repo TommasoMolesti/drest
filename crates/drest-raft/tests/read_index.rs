@@ -87,7 +87,7 @@ fn get(seq: u64) -> (Session, Command) {
 
 /// Node 1 of 3, leader of term 1 with its empty entry committed.
 fn leader() -> (RaftNode<MemDisk>, Fake) {
-    let mut node = RaftNode::open(MemDisk::new()).unwrap();
+    let mut node = RaftNode::bootstrap(MemDisk::new(), 1..=3).unwrap();
     let mut ctx = Fake::new(3);
     node.on_start(&mut ctx);
     let timer = ctx.last_timer();
@@ -285,7 +285,7 @@ fn a_read_heartbeat_of_an_older_term_changes_nothing() {
 /// Node 1 of 3, freshly opened, leader of `term` with its empty entry
 /// committed: its rounds start again from 1.
 fn leader_in(term: u64) -> (RaftNode<MemDisk>, Fake) {
-    let mut node = RaftNode::open(MemDisk::new()).unwrap();
+    let mut node = RaftNode::bootstrap(MemDisk::new(), 1..=3).unwrap();
     let mut ctx = Fake::new(3);
     node.on_start(&mut ctx);
     node.on_message(
@@ -328,7 +328,7 @@ fn leader_in(term: u64) -> (RaftNode<MemDisk>, Fake) {
 fn an_answer_to_a_round_from_before_a_restart_confirms_nothing() {
     // A follower in term 3 gets a delayed heartbeat that node 1 sent in
     // term 1, before it crashed.
-    let mut follower = RaftNode::open(MemDisk::new()).unwrap();
+    let mut follower = RaftNode::bootstrap(MemDisk::new(), 1..=3).unwrap();
     let mut follower_ctx = Fake::new(3);
     follower_ctx.id = 2;
     follower.on_start(&mut follower_ctx);

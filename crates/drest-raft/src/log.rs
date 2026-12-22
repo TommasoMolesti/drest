@@ -1,5 +1,5 @@
-//! What a Raft node keeps on disk: its current term, its vote, its log and
-//! its last snapshot.
+//! What a Raft node keeps on disk: its current term, its vote, its log, the
+//! cluster's configuration and its last snapshot.
 //!
 //! Term, vote and log live in one append-only file of records. A record is a
 //! 12-byte header followed by a payload, as in the write-ahead log of the
@@ -21,15 +21,22 @@
 //! nobody acted on it: it is dropped and the file is cut there. Any other
 //! damage is corruption, and open fails instead of guessing.
 //!
+//! The configuration a node uses is the latest one in its log, committed or
+//! not; without one, that of its snapshot; without a snapshot, the initial
+//! one, which the first members write when they are created. A node that joins
+//! later starts with none. [`DurableState`] works it out again whenever the
+//! log changes, so removing an entry brings the previous one back.
+//!
 //! The last snapshot lives in a second file, one record in the same format.
 //! Saving a snapshot replaces that file, then rewrites the log without the
 //! entries the snapshot covers. Each file is replaced by writing a new one,
 //! syncing it, renaming it over the old one and syncing the directory, so a
 //! power loss leaves the old file or the new one, never a mix.
 
+use std::collections::BTreeMap;
 use std::io;
 
-use drest_core::{ClientId, Command, Error, NodeId, Response, Session};
+use drest_core::{ClientId, Command, Configuration, Error, NodeId, Response, Session};
 use drest_storage::{Disk, StorageError};
 use serde::{Deserialize, Serialize};
 
@@ -45,14 +52,48 @@ const HEADER: usize = 12;
 pub struct Entry {
     /// The term in which a leader created the entry.
     pub term: u64,
-    /// The client operation, or `None` for the empty entry a new leader
-    /// appends to commit the entries of earlier terms.
+    /// The client operation. An entry with neither an operation nor a
+    /// configuration is the empty entry a new leader appends to commit the
+    /// entries of earlier terms.
     pub operation: Option<(Session, Command)>,
+    /// The members of the cluster from this entry on, if it changes them.
+    /// Never together with an operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<Configuration>,
+}
+
+impl Entry {
+    /// The empty entry of a new leader.
+    pub fn empty(term: u64) -> Self {
+        Self {
+            term,
+            operation: None,
+            configuration: None,
+        }
+    }
+
+    /// An entry that carries a client operation.
+    pub fn operation(term: u64, session: Session, command: Command) -> Self {
+        Self {
+            operation: Some((session, command)),
+            ..Self::empty(term)
+        }
+    }
+
+    /// An entry that changes the members of the cluster.
+    pub fn configuration(term: u64, configuration: Configuration) -> Self {
+        Self {
+            configuration: Some(configuration),
+            ..Self::empty(term)
+        }
+    }
 }
 
 /// A change to the durable state, as written in the log file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Record {
+    /// The members the cluster starts with. Only ever before any entry.
+    Initial { configuration: Configuration },
     /// The current term and the vote cast in it.
     Vote {
         term: u64,
@@ -121,6 +162,8 @@ pub struct Snapshot {
     pub data: Vec<(Vec<u8>, Vec<u8>)>,
     /// For each client, the last operation applied and its answer.
     pub sessions: Vec<(ClientId, u64, SavedResult)>,
+    /// The cluster's members as of the last entry the snapshot covers.
+    pub configuration: Configuration,
 }
 
 /// The durable state of a Raft node, and the disk it lives on.
@@ -138,6 +181,10 @@ pub struct DurableState<D> {
     base_term: u64,
     /// Entry `base_index + i` of the log is `log[i - 1]`.
     log: Vec<Entry>,
+    /// The configurations this node knows, by the index of the entry that
+    /// set each: those in the log, and at `base_index` the one before them.
+    /// Never empty.
+    configurations: BTreeMap<u64, Configuration>,
 }
 
 impl<D: Disk> DurableState<D> {
@@ -169,6 +216,7 @@ impl<D: Disk> DurableState<D> {
             base_index: 0,
             base_term: 0,
             log: Vec::new(),
+            configurations: BTreeMap::from([(0, Configuration::default())]),
         };
         let bytes = state.disk.read(FILE)?;
         let mut offset = 0;
@@ -227,6 +275,55 @@ impl<D: Disk> DurableState<D> {
     /// The node this node voted for in the current term, if any.
     pub fn voted_for(&self) -> Option<NodeId> {
         self.voted_for
+    }
+
+    /// The configuration this node uses: the latest it knows, committed or
+    /// not. Empty for a node that has not heard from the cluster it joins.
+    pub fn configuration(&self) -> &Configuration {
+        self.latest_configuration().1
+    }
+
+    /// The index of the entry that set the configuration in use, or the
+    /// snapshot's if the snapshot covers that entry, or 0.
+    pub fn configuration_index(&self) -> u64 {
+        *self.latest_configuration().0
+    }
+
+    /// Every configuration in force from the entry at `index` on: the one as
+    /// of that entry, and those that entries after it set.
+    pub fn configurations_from(&self, index: u64) -> impl Iterator<Item = &Configuration> {
+        let later = self.configurations.range(index + 1..);
+        std::iter::once(self.configuration_at(index)).chain(later.map(|(_, c)| c))
+    }
+
+    fn latest_configuration(&self) -> (&u64, &Configuration) {
+        self.configurations
+            .last_key_value()
+            .expect("there is always a configuration")
+    }
+
+    /// The configuration as of the entry at `index`.
+    ///
+    /// # Panics
+    ///
+    /// If `index` is before the snapshot.
+    pub fn configuration_at(&self, index: u64) -> &Configuration {
+        self.configurations
+            .range(..=index)
+            .next_back()
+            .expect("the snapshot does not cover the index")
+            .1
+    }
+
+    /// Writes the members the cluster starts with, durably. For a new disk
+    /// only: does nothing if the node holds entries or knows a configuration.
+    pub fn initialize(&mut self, configuration: Configuration) -> Result<(), StorageError> {
+        if self.last_index() != 0 || *self.configuration() != Configuration::default() {
+            return Ok(());
+        }
+        let record = Record::Initial { configuration };
+        self.write(std::slice::from_ref(&record))?;
+        self.replay(record, usize::MAX)
     }
 
     /// The last snapshot saved, if any.
@@ -360,9 +457,13 @@ impl<D: Disk> DurableState<D> {
         if self.term_at(snapshot.index) == Some(snapshot.term) {
             let keep = (snapshot.index - self.base_index) as usize;
             self.log.drain(..keep);
+            self.configurations = self.configurations.split_off(&(snapshot.index + 1));
         } else {
             self.log.clear();
+            self.configurations.clear();
         }
+        self.configurations
+            .insert(snapshot.index, snapshot.configuration.clone());
         self.base_index = snapshot.index;
         self.base_term = snapshot.term;
         self.snapshot = Some(snapshot);
@@ -413,6 +514,14 @@ impl<D: Disk> DurableState<D> {
                 self.term = term;
                 self.voted_for = voted_for;
             }
+            Record::Initial { configuration } => {
+                if self.last_index() != 0 || *self.configuration() != Configuration::default() {
+                    return Err(corruption(format!(
+                        "{FILE} at byte {offset}: initial members after other records"
+                    )));
+                }
+                self.configurations.insert(0, configuration);
+            }
             Record::Base { index, term } => {
                 if self.base_index != 0 || !self.log.is_empty() || offset == 0 {
                     return Err(corruption(format!(
@@ -421,6 +530,9 @@ impl<D: Disk> DurableState<D> {
                 }
                 self.base_index = index;
                 self.base_term = term;
+                // The snapshot, read after the log, says who the members
+                // are here.
+                self.configurations = BTreeMap::from([(index, Configuration::default())]);
             }
             Record::Truncate { index } => {
                 if index <= self.base_index || index > self.last_index() + 1 {
@@ -431,8 +543,15 @@ impl<D: Disk> DurableState<D> {
                     )));
                 }
                 self.log.truncate((index - self.base_index) as usize - 1);
+                self.configurations.split_off(&index);
             }
-            Record::Append { entry } => self.log.push(entry),
+            Record::Append { entry } => {
+                let index = self.last_index() + 1;
+                if let Some(configuration) = &entry.configuration {
+                    self.configurations.insert(index, configuration.clone());
+                }
+                self.log.push(entry);
+            }
         }
         Ok(())
     }
@@ -532,16 +651,14 @@ mod tests {
     use super::*;
 
     fn entry(term: u64, seq: u64) -> Entry {
-        Entry {
+        Entry::operation(
             term,
-            operation: Some((
-                Session { client: 1, seq },
-                Command::Put {
-                    key: b"k".to_vec(),
-                    value: seq.to_string().into_bytes(),
-                },
-            )),
-        }
+            Session { client: 1, seq },
+            Command::Put {
+                key: b"k".to_vec(),
+                value: seq.to_string().into_bytes(),
+            },
+        )
     }
 
     #[test]
@@ -708,12 +825,7 @@ mod tests {
     fn a_cut_log_without_its_snapshot_is_corruption() {
         let mut disk = MemDisk::new();
         let mut state = DurableState::open(&mut disk).unwrap();
-        let entries: Vec<Entry> = (0..3)
-            .map(|_| Entry {
-                term: 1,
-                operation: None,
-            })
-            .collect();
+        let entries: Vec<Entry> = (0..3).map(|_| Entry::empty(1)).collect();
         state.replace_from(None, &entries).unwrap();
         state.save_snapshot(snapshot(2, 1)).unwrap();
         drop(state);
@@ -726,12 +838,7 @@ mod tests {
     fn a_snapshot_of_another_term_than_the_log_base_is_corruption() {
         let mut disk = MemDisk::new();
         let mut state = DurableState::open(&mut disk).unwrap();
-        let entries: Vec<Entry> = (0..3)
-            .map(|_| Entry {
-                term: 1,
-                operation: None,
-            })
-            .collect();
+        let entries: Vec<Entry> = (0..3).map(|_| Entry::empty(1)).collect();
         state.replace_from(None, &entries).unwrap();
         state.save_snapshot(snapshot(2, 1)).unwrap();
         drop(state);
@@ -747,6 +854,7 @@ mod tests {
             term,
             data: Vec::new(),
             sessions: Vec::new(),
+            configuration: Configuration::default(),
         }
     }
 

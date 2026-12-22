@@ -14,6 +14,7 @@ use drest_storage::MemDisk;
 struct Fake {
     id: NodeId,
     nodes: Vec<NodeId>,
+    now: u64,
     sent: Vec<(NodeId, RaftMessage)>,
     timers: Vec<TimerId>,
     roles: Vec<(Role, u64)>,
@@ -25,6 +26,7 @@ impl Fake {
     fn new(nodes: usize) -> Self {
         Self {
             id: 1,
+            now: 0,
             nodes: (1..=nodes as NodeId).collect(),
             sent: Vec::new(),
             timers: Vec::new(),
@@ -55,7 +57,7 @@ impl Context<RaftMessage> for Fake {
         &self.nodes
     }
     fn now(&self) -> u64 {
-        0
+        self.now
     }
     fn send(&mut self, to: NodeId, message: RaftMessage) {
         self.sent.push((to, message));
@@ -88,14 +90,12 @@ fn put(seq: u64) -> (Session, Command) {
 }
 
 fn entry(term: u64, seq: u64) -> Entry {
-    Entry {
-        term,
-        operation: Some(put(seq)),
-    }
+    let (session, command) = put(seq);
+    Entry::operation(term, session, command)
 }
 
 fn started(nodes: usize) -> (RaftNode<MemDisk>, Fake) {
-    let mut node = RaftNode::open(MemDisk::new()).unwrap();
+    let mut node = RaftNode::bootstrap(MemDisk::new(), 1..=nodes as NodeId).unwrap();
     let mut ctx = Fake::new(nodes);
     node.on_start(&mut ctx);
     (node, ctx)
@@ -151,6 +151,8 @@ fn a_vote_from_an_earlier_term_does_not_count() {
 fn a_node_votes_once_per_term_and_only_for_an_up_to_date_log() {
     let (mut node, mut ctx) = started(3);
     follow(&mut node, &mut ctx, 2, vec![entry(1, 1), entry(2, 2)]);
+    // Long enough after hearing from the leader to answer requests for votes.
+    ctx.now = 150;
     let mut ask = |node: &mut RaftNode<MemDisk>, from, term, index, last_term| {
         node.on_message(
             &mut ctx,
@@ -181,7 +183,7 @@ fn a_node_votes_once_per_term_and_only_for_an_up_to_date_log() {
 fn a_vote_survives_a_power_loss() {
     let mut disk = MemDisk::new();
     let mut ctx = Fake::new(3);
-    let mut node = RaftNode::open(&mut disk).unwrap();
+    let mut node = RaftNode::bootstrap(&mut disk, 1..=3).unwrap();
     node.on_start(&mut ctx);
     node.on_message(
         &mut ctx,
@@ -194,7 +196,7 @@ fn a_vote_survives_a_power_loss() {
     );
     drop(node);
     disk.crash(|_| 0);
-    let mut node = RaftNode::open(&mut disk).unwrap();
+    let mut node = RaftNode::bootstrap(&mut disk, 1..=3).unwrap();
     node.on_start(&mut ctx);
     assert_eq!(node.term(), 1);
     node.on_message(

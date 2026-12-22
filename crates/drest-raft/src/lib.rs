@@ -38,14 +38,27 @@
 //!   that round in its term, no other leader can have been elected when the
 //!   read arrived; it answers from its state machine once it has applied
 //!   up to the read's index.
+//! - **Members** change one node at a time, as
+//!   `docs/milestones/m5b-membership-changes.md` specifies (chapter 4 of the
+//!   thesis). A [`Configuration`] travels in the log, and a node uses the
+//!   latest one in its log from the moment it holds it, committed or not. A
+//!   new node is first a learner, which gets the log but does not count, and
+//!   becomes a voter once it has caught up. The leader refuses a change
+//!   while another is not committed, and until it has committed an entry of
+//!   its own term. A leader that removes itself leads until that entry
+//!   commits, without counting itself, and then steps down. A node that
+//!   heard from its leader less than the shortest election timeout ago
+//!   ignores requests for votes, so that a removed node that does not know
+//!   it was removed cannot depose the leader. The id of a removed node is
+//!   never used again: whoever comes back does so as a new node.
 
 pub mod log;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use drest_core::{
-    Applied, ClientId, Command, Context, Error, Message, Node, NodeId, RequestId, Response, Role,
-    Session, SnapshotKind, StateMachine, TimerId,
+    Applied, ClientId, Command, Configuration, Context, Error, MembershipChange, Message, Node,
+    NodeId, RequestId, Response, Role, Session, SnapshotKind, StateMachine, TimerId,
 };
 use drest_storage::{Disk, MemStorage, Storage, StorageError};
 
@@ -62,6 +75,10 @@ pub const MAX_ENTRIES_PER_MESSAGE: usize = 64;
 /// A node takes a snapshot after applying an entry whose index is a
 /// multiple of this.
 pub const SNAPSHOT_INTERVAL: u64 = 100;
+/// Fewest voters a change of members may leave.
+pub const MIN_VOTERS: usize = 3;
+/// Most voters a change of members may leave.
+pub const MAX_VOTERS: usize = 5;
 
 /// The messages Raft nodes exchange.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,9 +153,16 @@ pub struct RaftNode<D> {
     sessions: BTreeMap<ClientId, (u64, Result<Response, Error>)>,
     /// While a candidate, the nodes that voted for this node.
     votes: BTreeSet<NodeId>,
-    /// While the leader, the next index to send to each other node.
+    /// When this node last heard from the leader of the current term, if it
+    /// did since it started.
+    heard: Option<u64>,
+    /// While the leader, the index each learner must hold to become a voter.
+    catch_up: BTreeMap<NodeId, u64>,
+    /// While the leader, the changes of members not answered yet.
+    changes: Vec<(RequestId, MembershipChange)>,
+    /// While the leader, the next index to send to each other member.
     next_index: BTreeMap<NodeId, u64>,
-    /// While the leader, the highest index each other node is known to hold.
+    /// While the leader, the highest index each other member is known to hold.
     match_index: BTreeMap<NodeId, u64>,
     /// While the leader, the requests waiting for their operation to apply.
     waiting: BTreeMap<Session, Vec<RequestId>>,
@@ -170,8 +194,30 @@ struct Read {
 }
 
 impl<D: Disk> RaftNode<D> {
-    /// Opens a node on `disk`, reading the term, vote, log and snapshot it
-    /// holds. With a snapshot, the state machine starts from it.
+    /// Opens one of the nodes a cluster starts with. On a new disk it first
+    /// writes `voters` as the cluster's members; on a disk already in use it
+    /// does what [`RaftNode::open`] does.
+    ///
+    /// Never use it for a node that joins a running cluster, or that comes
+    /// back with an empty disk: it would vote as if it had been there.
+    pub fn bootstrap(
+        disk: D,
+        voters: impl IntoIterator<Item = NodeId>,
+    ) -> Result<Self, StorageError> {
+        let mut node = Self::open(disk)?;
+        node.state.initialize(Configuration::of_voters(voters))?;
+        Ok(node)
+    }
+
+    /// Opens a node on `disk`, reading the term, vote, log, members and
+    /// snapshot it holds. With a snapshot, the state machine starts from it.
+    ///
+    /// On a new disk the node knows no members: it waits, without ever
+    /// starting an election, until the leader of the cluster it joins sends
+    /// it the log.
+    ///
+    /// Never open an empty disk under the id of a node that was ever a
+    /// member: members that missed its removal would trust its answers.
     pub fn open(disk: D) -> Result<Self, StorageError> {
         let state = DurableState::open(disk)?;
         let (machine, sessions) = match state.snapshot() {
@@ -188,6 +234,9 @@ impl<D: Disk> RaftNode<D> {
             machine,
             sessions,
             votes: BTreeSet::new(),
+            heard: None,
+            catch_up: BTreeMap::new(),
+            changes: Vec::new(),
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -230,13 +279,27 @@ impl<D: Disk> RaftNode<D> {
         self.state.snapshot_index()
     }
 
+    /// The members of the cluster, as far as this node knows: the latest
+    /// configuration in its log, committed or not.
+    pub fn configuration(&self) -> &Configuration {
+        self.state.configuration()
+    }
+
     /// How many entries the node's log holds after its snapshot.
     pub fn log_len(&self) -> usize {
         self.state.log_len()
     }
 
     /// Saves a snapshot of the state machine as of the last applied entry.
+    ///
+    /// Does nothing if the node does not know the members as of that entry:
+    /// one that joined and has not applied a configuration yet. It takes the
+    /// next snapshot instead.
     fn take_snapshot<C: Context<RaftMessage>>(&mut self, ctx: &mut C, term: u64) {
+        let configuration = self.state.configuration_at(self.last_applied).clone();
+        if configuration == Configuration::default() {
+            return;
+        }
         let snapshot = Snapshot {
             index: self.last_applied,
             term,
@@ -251,6 +314,7 @@ impl<D: Disk> RaftNode<D> {
                 .iter()
                 .map(|(&client, (seq, result))| (client, *seq, SavedResult::save(result)))
                 .collect(),
+            configuration,
         };
         self.state
             .save_snapshot(snapshot)
@@ -262,13 +326,72 @@ impl<D: Disk> RaftNode<D> {
         });
     }
 
-    fn majority<C: Context<RaftMessage>>(ctx: &C) -> usize {
-        ctx.nodes().len() / 2 + 1
+    /// The highest value that a majority of the voters has reached. `mine`
+    /// is this node's own, used only if it is a voter; a voter missing from
+    /// `others` has reached 0.
+    fn majority_reached(&self, me: NodeId, mine: u64, others: &BTreeMap<NodeId, u64>) -> u64 {
+        let mut reached: Vec<u64> = self
+            .configuration()
+            .voters
+            .iter()
+            .map(|voter| {
+                if *voter == me {
+                    mine
+                } else {
+                    others.get(voter).copied().unwrap_or(0)
+                }
+            })
+            .collect();
+        reached.sort_unstable_by(|a, b| b.cmp(a));
+        // With n voters a majority is n / 2 + 1 of them.
+        reached.get(reached.len() / 2).copied().unwrap_or(0)
     }
 
-    fn peers<C: Context<RaftMessage>>(ctx: &C) -> Vec<NodeId> {
-        let me = ctx.id();
-        ctx.nodes().iter().copied().filter(|&n| n != me).collect()
+    /// Whether a majority of the voters voted for this node.
+    fn elected(&self) -> bool {
+        let voters = &self.configuration().voters;
+        self.votes.intersection(voters).count() > voters.len() / 2
+    }
+
+    /// The other voters.
+    fn other_voters(&self, me: NodeId) -> Vec<NodeId> {
+        let voters = &self.configuration().voters;
+        voters.iter().copied().filter(|&n| n != me).collect()
+    }
+
+    /// The other members, which get the log: voters and learners.
+    fn peers(&self, me: NodeId) -> Vec<NodeId> {
+        let Configuration {
+            voters, learners, ..
+        } = self.configuration();
+        voters
+            .union(learners)
+            .copied()
+            .filter(|&n| n != me)
+            .collect()
+    }
+
+    /// Whether this node may start an election: it is a voter, or its
+    /// removal is not known to be committed. In that case the others may
+    /// still need it, as the only one with an up-to-date log (section 4.2.2
+    /// of the thesis).
+    fn may_campaign(&self, me: NodeId) -> bool {
+        self.state
+            .configurations_from(self.commit_index)
+            .any(|configuration| configuration.voters.contains(&me))
+    }
+
+    /// Whether the configuration in use is not committed, as far as this
+    /// node knows.
+    fn configuration_pending(&self) -> bool {
+        self.state.configuration_index() > self.commit_index
+    }
+
+    /// Takes `from` as the leader of the current term.
+    fn heard_from_leader<C: Context<RaftMessage>>(&mut self, ctx: &mut C, from: NodeId) {
+        self.leader = Some(from);
+        self.heard = Some(ctx.now());
+        self.reset_election_timer(ctx);
     }
 
     fn timer<C: Context<RaftMessage>>(&mut self, ctx: &mut C, delay: u64) -> TimerId {
@@ -304,6 +427,7 @@ impl<D: Disk> RaftNode<D> {
         let was = self.role;
         self.role = Role::Follower;
         self.leader = leader;
+        self.heard = None;
         self.votes.clear();
         if was != Role::Follower || new_term {
             ctx.role_changed(Role::Follower, term);
@@ -315,6 +439,9 @@ impl<D: Disk> RaftNode<D> {
             // twice.
             for read in std::mem::take(&mut self.reads) {
                 ctx.respond(read.request, Err(Error::NotLeader { leader }));
+            }
+            for (request, _) in std::mem::take(&mut self.changes) {
+                ctx.respond(request, Err(Error::NotLeader { leader }));
             }
             for (_, requests) in std::mem::take(&mut self.waiting) {
                 for request in requests {
@@ -331,10 +458,11 @@ impl<D: Disk> RaftNode<D> {
         self.set_vote(term, Some(me));
         self.role = Role::Candidate;
         self.leader = None;
+        self.heard = None;
         self.votes = BTreeSet::from([me]);
         ctx.role_changed(Role::Candidate, term);
         self.reset_election_timer(ctx);
-        if self.votes.len() >= Self::majority(ctx) {
+        if self.elected() {
             self.become_leader(ctx);
             return;
         }
@@ -343,7 +471,7 @@ impl<D: Disk> RaftNode<D> {
             last_log_index: self.state.last_index(),
             last_log_term: self.state.last_term(),
         };
-        for peer in Self::peers(ctx) {
+        for peer in self.other_voters(me) {
             ctx.send(peer, request.clone());
         }
     }
@@ -356,18 +484,19 @@ impl<D: Disk> RaftNode<D> {
         self.election_timer = None;
         ctx.role_changed(Role::Leader, term);
         let next = self.state.last_index() + 1;
-        self.next_index = Self::peers(ctx).into_iter().map(|p| (p, next)).collect();
-        self.match_index = Self::peers(ctx).into_iter().map(|p| (p, 0)).collect();
-        self.round_acked = Self::peers(ctx).into_iter().map(|p| (p, 0)).collect();
+        let peers = self.peers(ctx.id());
+        self.next_index = peers.iter().map(|&p| (p, next)).collect();
+        self.match_index = peers.iter().map(|&p| (p, 0)).collect();
+        self.round_acked = peers.iter().map(|&p| (p, 0)).collect();
+        // This leader finishes adding the learners an earlier one left. What
+        // was committed when they were added comes before the entry that made
+        // them learners.
+        let index = self.state.configuration_index();
+        let learners = self.configuration().learners.iter();
+        self.catch_up = learners.map(|&learner| (learner, index)).collect();
         // An entry of its own term lets the leader commit what earlier
         // leaders left uncommitted.
-        self.append(
-            ctx,
-            Entry {
-                term,
-                operation: None,
-            },
-        );
+        self.append(ctx, Entry::empty(term));
         self.heartbeat(ctx);
     }
 
@@ -376,14 +505,83 @@ impl<D: Disk> RaftNode<D> {
         self.state
             .replace_from(None, &[entry])
             .expect("the Raft log could not be written to disk");
-        for peer in Self::peers(ctx) {
+        for peer in self.peers(ctx.id()) {
             self.send_entries(ctx, peer);
         }
         self.advance_commit(ctx);
     }
 
+    /// Appends an entry that makes `configuration` the cluster's, and
+    /// starts using it.
+    fn change_configuration<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        configuration: Configuration,
+    ) {
+        // Forget the nodes that leave: they never come back.
+        self.next_index.retain(|n, _| configuration.contains(*n));
+        self.match_index.retain(|n, _| configuration.contains(*n));
+        self.round_acked.retain(|n, _| configuration.contains(*n));
+        self.catch_up
+            .retain(|n, _| configuration.learners.contains(n));
+        let me = ctx.id();
+        let next = self.state.last_index() + 1;
+        for &member in configuration.voters.union(&configuration.learners) {
+            if member != me {
+                self.next_index.entry(member).or_insert(next);
+                self.match_index.entry(member).or_insert(0);
+                self.round_acked.entry(member).or_insert(0);
+            }
+        }
+        let term = self.state.term();
+        self.append(ctx, Entry::configuration(term, configuration));
+    }
+
+    /// Makes a voter of the first learner that has caught up, if the
+    /// configuration can change now.
+    fn promote_learner<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
+        if self.role != Role::Leader || self.configuration_pending() || !self.committed_in_term() {
+            return;
+        }
+        let ready = self
+            .catch_up
+            .iter()
+            .find(|(learner, index)| self.match_index.get(learner) >= Some(index))
+            .map(|(&learner, _)| learner);
+        if let Some(learner) = ready {
+            let mut configuration = self.configuration().clone();
+            configuration.learners.remove(&learner);
+            configuration.voters.insert(learner);
+            self.change_configuration(ctx, configuration);
+        }
+    }
+
+    /// Answers the changes of members that `configuration`, now committed,
+    /// completes or makes impossible.
+    fn answer_changes<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        configuration: &Configuration,
+    ) {
+        self.changes.retain(|&(request, change)| {
+            let answer = match change {
+                MembershipChange::Add(node) if configuration.voters.contains(&node) => {
+                    Ok(Response::Ok)
+                }
+                // Removed again before it became a voter.
+                MembershipChange::Add(node) if !configuration.contains(node) => {
+                    Err(Error::ChangeRefused)
+                }
+                MembershipChange::Remove(node) if !configuration.contains(node) => Ok(Response::Ok),
+                _ => return true,
+            };
+            ctx.respond(request, answer);
+            false
+        });
+    }
+
     fn heartbeat<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
-        for peer in Self::peers(ctx) {
+        for peer in self.peers(ctx.id()) {
             self.send_entries(ctx, peer);
         }
         // The latest round may have been lost: send it again while reads
@@ -394,7 +592,7 @@ impl<D: Disk> RaftNode<D> {
                 term: self.state.term(),
                 round: self.round,
             };
-            for peer in Self::peers(ctx) {
+            for peer in self.other_voters(ctx.id()) {
                 ctx.send(peer, message.clone());
             }
         }
@@ -437,23 +635,16 @@ impl<D: Disk> RaftNode<D> {
 
     /// Commits the highest entry of the current term that a majority holds.
     fn advance_commit<C: Context<RaftMessage>>(&mut self, ctx: &mut C) {
-        let term = self.state.term();
-        let majority = Self::majority(ctx);
-        let mut index = self.state.last_index();
-        while index > self.commit_index {
-            if self.state.term_at(index) == Some(term) {
-                let holders = 1 + self.match_index.values().filter(|&&m| m >= index).count();
-                if holders >= majority {
-                    self.commit_index = index;
-                    break;
-                }
-            } else {
-                break; // Older entries commit only with one of this term.
-            }
-            index -= 1;
+        let held = self.majority_reached(ctx.id(), self.state.last_index(), &self.match_index);
+        // Terms never go down along the log, so if the entry at `held` is of
+        // an older term, no entry before it is of this one. Older entries
+        // commit only with one of this term.
+        if held > self.commit_index && self.state.term_at(held) == Some(self.state.term()) {
+            self.commit_index = held;
         }
         self.apply_committed(ctx);
         self.start_read_round(ctx);
+        self.promote_learner(ctx);
     }
 
     /// Whether the leader has committed an entry of its current term, so
@@ -479,7 +670,7 @@ impl<D: Disk> RaftNode<D> {
             term: self.state.term(),
             round: self.round,
         };
-        for peer in Self::peers(ctx) {
+        for peer in self.other_voters(ctx.id()) {
             ctx.send(peer, message.clone());
         }
         self.serve_reads(ctx);
@@ -491,15 +682,7 @@ impl<D: Disk> RaftNode<D> {
         if self.role != Role::Leader {
             return;
         }
-        let majority = Self::majority(ctx);
-        let mut acked: Vec<u64> = self.round_acked.values().copied().collect();
-        acked.sort_unstable_by(|a, b| b.cmp(a));
-        // The highest round that this node and enough others answered.
-        let confirmed = if majority <= 1 {
-            self.round
-        } else {
-            acked.get(majority - 2).copied().unwrap_or(0)
-        };
+        let confirmed = self.majority_reached(ctx.id(), self.round, &self.round_acked);
         // A node applies every entry as soon as it learns it is committed,
         // so a leader has always applied up to its commit index; the wait
         // costs nothing, and keeps reads right if applying ever lags.
@@ -532,10 +715,8 @@ impl<D: Disk> RaftNode<D> {
         if term >= self.state.term() {
             if term > self.state.term() || self.role != Role::Follower {
                 self.become_follower(ctx, term, Some(from));
-            } else {
-                self.leader = Some(from);
             }
-            self.reset_election_timer(ctx);
+            self.heard_from_leader(ctx, from);
             answered = round;
         }
         ctx.send(
@@ -561,7 +742,9 @@ impl<D: Disk> RaftNode<D> {
         if self.role != Role::Leader || term != self.state.term() {
             return;
         }
-        let acked = self.round_acked.entry(from).or_insert(0);
+        let Some(acked) = self.round_acked.get_mut(&from) else {
+            return; // Not a member any more.
+        };
         *acked = (*acked).max(round);
         self.serve_reads(ctx);
     }
@@ -600,9 +783,20 @@ impl<D: Disk> RaftNode<D> {
                     ctx.respond(request, result.clone());
                 }
             }
+            if let Some(configuration) = &entry.configuration {
+                self.answer_changes(ctx, configuration);
+            }
             if index.is_multiple_of(SNAPSHOT_INTERVAL) {
                 self.take_snapshot(ctx, entry.term);
             }
+        }
+        if self.role == Role::Leader
+            && !self.configuration_pending()
+            && !self.configuration().contains(ctx.id())
+        {
+            // The leader's own removal is committed: its work is done.
+            self.become_follower(ctx, self.state.term(), None);
+            return;
         }
         self.serve_reads(ctx);
     }
@@ -627,10 +821,8 @@ impl<D: Disk> RaftNode<D> {
         }
         if term > self.state.term() || self.role != Role::Follower {
             self.become_follower(ctx, term, Some(from));
-        } else {
-            self.leader = Some(from);
         }
-        self.reset_election_timer(ctx);
+        self.heard_from_leader(ctx, from);
         let index = snapshot.index;
         // A snapshot no newer than what this node applied adds nothing.
         if index > self.last_applied {
@@ -667,6 +859,18 @@ impl<D: Disk> RaftNode<D> {
         last_log_index: u64,
         last_log_term: u64,
     ) {
+        // The cluster has a working leader: do not let a node that does not
+        // hear from it, such as a removed one, depose it. A leader hears from
+        // itself; if it was replaced, the answers to its own messages say so.
+        // The node asking may be a voter in a configuration this one does
+        // not have yet, so who it is does not matter.
+        let hears_a_leader = self.role == Role::Leader
+            || self
+                .heard
+                .is_some_and(|at| ctx.now().saturating_sub(at) < ELECTION_TIMEOUT_MIN);
+        if hears_a_leader {
+            return;
+        }
         if term > self.state.term() {
             self.become_follower(ctx, term, None);
         }
@@ -702,7 +906,7 @@ impl<D: Disk> RaftNode<D> {
         }
         if self.role == Role::Candidate && term == self.state.term() && granted {
             self.votes.insert(from);
-            if self.votes.len() >= Self::majority(ctx) {
+            if self.elected() {
                 self.become_leader(ctx);
             }
         }
@@ -740,10 +944,8 @@ impl<D: Disk> RaftNode<D> {
         }
         if term > self.state.term() || self.role != Role::Follower {
             self.become_follower(ctx, term, Some(from));
-        } else {
-            self.leader = Some(from);
         }
-        self.reset_election_timer(ctx);
+        self.heard_from_leader(ctx, from);
 
         // Entries up to the snapshot are committed and already here.
         let last_sent = prev_index + entries.len() as u64;
@@ -826,14 +1028,17 @@ impl<D: Disk> RaftNode<D> {
         if self.role != Role::Leader || term != self.state.term() {
             return;
         }
-        let matched = self.match_index[&from];
+        let Some(&matched) = self.match_index.get(&from) else {
+            return; // Not a member any more.
+        };
         if success {
             let matched = matched.max(index);
             self.match_index.insert(from, matched);
             let next = self.next_index[&from].max(matched + 1);
             self.next_index.insert(from, next);
             self.advance_commit(ctx);
-            if next <= self.state.last_index() {
+            // Committing may have ended this node's lead, or sent the rest.
+            if self.role == Role::Leader && next <= self.state.last_index() {
                 self.send_entries(ctx, from);
             }
         } else {
@@ -892,7 +1097,10 @@ impl<D: Disk> Node for RaftNode<D> {
 
     fn on_timer<C: Context<RaftMessage>>(&mut self, ctx: &mut C, timer: TimerId) {
         if Some(timer) == self.election_timer && self.role != Role::Leader {
-            self.start_election(ctx);
+            // Otherwise wait: hearing from a leader sets the timer again.
+            if self.may_campaign(ctx.id()) {
+                self.start_election(ctx);
+            }
         } else if Some(timer) == self.heartbeat_timer && self.role == Role::Leader {
             self.heartbeat(ctx);
         }
@@ -949,13 +1157,56 @@ impl<D: Disk> Node for RaftNode<D> {
         }
         self.waiting.insert(session, vec![request]);
         let term = self.state.term();
-        self.append(
-            ctx,
-            Entry {
-                term,
-                operation: Some((session, command)),
-            },
-        );
+        self.append(ctx, Entry::operation(term, session, command));
+    }
+
+    fn on_membership_change<C: Context<RaftMessage>>(
+        &mut self,
+        ctx: &mut C,
+        request: RequestId,
+        change: MembershipChange,
+    ) {
+        if self.role != Role::Leader {
+            let leader = self.leader;
+            ctx.respond(request, Err(Error::NotLeader { leader }));
+            return;
+        }
+        // Until it has committed an entry of its term, a leader may not know
+        // of a change an earlier leader committed, and two changes made side
+        // by side may have majorities with no node in common (Ongaro's
+        // correction of 2015).
+        if self.configuration_pending() || !self.committed_in_term() {
+            ctx.respond(request, Err(Error::Busy));
+            return;
+        }
+        let mut next = self.configuration().clone();
+        let allowed = match change {
+            MembershipChange::Add(node) => {
+                // A node that comes back has forgotten its votes and its log,
+                // but a member that missed its removal would still count it.
+                // With a new id, nobody takes it for the old one.
+                let new = node > next.highest_id;
+                next.highest_id = node;
+                next.learners.insert(node);
+                // Every learner is going to be a voter.
+                let voters = next.voters.len() + next.learners.len();
+                new && (MIN_VOTERS..=MAX_VOTERS).contains(&voters)
+            }
+            MembershipChange::Remove(node) => {
+                next.learners.remove(&node)
+                    || (next.voters.remove(&node)
+                        && (MIN_VOTERS..=MAX_VOTERS).contains(&next.voters.len()))
+            }
+        };
+        if !allowed {
+            ctx.respond(request, Err(Error::ChangeRefused));
+            return;
+        }
+        self.changes.push((request, change));
+        if let MembershipChange::Add(node) = change {
+            self.catch_up.insert(node, self.commit_index);
+        }
+        self.change_configuration(ctx, next);
     }
 }
 

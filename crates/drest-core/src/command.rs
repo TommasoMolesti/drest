@@ -73,6 +73,14 @@ pub enum Error {
     /// The node is not the leader and did not apply the command. `leader`
     /// is the node it believes is the leader, if it knows one.
     NotLeader { leader: Option<NodeId> },
+    /// The leader cannot change the cluster's members yet: an earlier
+    /// change is not committed, or the leader is too new. Asking again
+    /// later may work.
+    Busy,
+    /// The change of members is not allowed: it would leave too few or too
+    /// many voters, it adds a node whose id is not new, or it removes a node
+    /// that is not a member.
+    ChangeRefused,
 }
 
 impl fmt::Display for Error {
@@ -92,6 +100,8 @@ impl fmt::Display for Error {
                 write!(f, "not the leader; the leader is node {leader}")
             }
             Error::NotLeader { leader: None } => write!(f, "not the leader; no leader known"),
+            Error::Busy => write!(f, "the leader cannot change the members yet; try again"),
+            Error::ChangeRefused => write!(f, "this change of members is not allowed"),
         }
     }
 }

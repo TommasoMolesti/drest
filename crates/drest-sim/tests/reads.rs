@@ -41,7 +41,9 @@ fn reads_without_read_index_are_caught_as_stale() {
     let mut stale = Vec::new();
     for seed in 0..1000 {
         let report = run(&Config::new(seed), |_, disk| {
-            RaftNode::open(disk).unwrap().with_unsafe_reads()
+            RaftNode::bootstrap(disk, 1..=3)
+                .unwrap()
+                .with_unsafe_reads()
         });
         if let Some(violation) = report
             .violations

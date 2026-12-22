@@ -15,6 +15,18 @@ fn not_leader_names_the_leader_when_known() {
 }
 
 #[test]
+fn membership_errors_say_whether_to_try_again() {
+    assert_eq!(
+        Error::Busy.to_string(),
+        "the leader cannot change the members yet; try again"
+    );
+    assert_eq!(
+        Error::ChangeRefused.to_string(),
+        "this change of members is not allowed"
+    );
+}
+
+#[test]
 fn roles_have_the_names_traces_use() {
     use drest_core::Role;
     assert_eq!(Role::Follower.name(), "follower");

@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-22: removed nodes that come back, and snapshots without members
+
+- **What went wrong:** in #43 the author agent implemented the spec of milestone 5b as written: a removed node could be added again with the same id and an empty disk. It had forgotten its votes and its log, but a member that missed its removal still counted it. With a network split, two leaders could both acknowledge writes, or an old leader could serve a stale read. The spec was wrong too: an agent had drafted it. Separately, a node that had just joined could save a snapshot with no members, and pass it on once it led.
+- **How it was caught:** review of #43 by the reviewer agent, which wrote a randomized test that drives the nodes with message loss, crashes and membership changes: with ids used again it found violations within 2,000 seeds; without, none in 15,000. The author's hand-written scenarios covered only the cases the author had thought of.
+- **Fix:** #43 refuses an id that was already used, as the maintainer decided, and takes no snapshot before the node knows the members. The spec changes in its own pull request.
+- **Rule changed:** none. Lesson: a protocol change needs random faults before it is trusted, not only scenarios; the simulator gets them in #39.
+
 ## 2026-12-22: the Raft log trusted a damaged record length
 
 - **What went wrong:** in #26 the author agent gave the records of `raft.log` a checksum of the payload but none of the header, although the write-ahead log of the LSM-tree already had one for this very reason. A damaged length that pointed past the end of the file was taken for an interrupted write: the node opened without that record and all those after it, acknowledged entries and its vote included, and reported nothing. A tail of zero bytes, which some file systems leave after a power failure, was reported as corruption instead. The file's own documentation promised the opposite of both.
