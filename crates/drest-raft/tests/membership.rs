@@ -878,3 +878,68 @@ fn bootstrapping_a_disk_with_entries_but_no_members_changes_nothing() {
         assert_eq!(node.log_len(), 1);
     }
 }
+
+#[test]
+fn a_node_that_does_not_know_the_members_takes_no_snapshot() {
+    // The initial members are not in the log: a node that joins knows none
+    // until it holds an entry that sets them.
+    let mut disk = MemDisk::new();
+    let mut world = World::of(4);
+    let mut node = RaftNode::open(&mut disk).unwrap();
+    node.on_start(&mut world);
+    let learner = Configuration {
+        voters: BTreeSet::from([1, 2, 3]),
+        learners: BTreeSet::from([4]),
+    };
+    let mut entries = vec![Entry::empty(1); SNAPSHOT_INTERVAL as usize];
+    entries.push(Entry::configuration(1, learner));
+    entries.extend(vec![Entry::empty(1); SNAPSHOT_INTERVAL as usize]);
+    node.on_message(&mut world, 1, append(1, 0, 0, entries, SNAPSHOT_INTERVAL));
+    assert_eq!(node.last_applied(), SNAPSHOT_INTERVAL);
+    assert_eq!(node.snapshot_index(), 0, "it would hold no members");
+    // The next one has them.
+    let last = 2 * SNAPSHOT_INTERVAL;
+    node.on_message(&mut world, 1, append(1, last, 1, Vec::new(), last));
+    assert_eq!(node.snapshot_index(), last);
+    drop(node);
+    let state = DurableState::open(&mut disk).unwrap();
+    let saved = &state.snapshot().expect("a snapshot").configuration;
+    assert_eq!(lists(saved), (vec![1, 2, 3], vec![4]));
+}
+
+#[test]
+fn a_new_leader_promotes_no_learner_until_it_commits_an_entry_of_its_term() {
+    let mut c = Cluster::new(3);
+    c.join(4);
+    c.cut_off.insert(4);
+    c.ask(1, 50, ADD_4);
+    c.settle();
+    // The learner entry is committed, and node 2 knows it.
+    c.beat(1);
+    c.silence();
+    c.time_out(2);
+    c.act(2, |_, world| world.sent.clear());
+    let term = c.node(2).term();
+    c.act(2, |node, world| {
+        node.on_message(
+            world,
+            1,
+            Vote {
+                term,
+                granted: true,
+            },
+        );
+    });
+    assert_eq!(c.node(2).role(), Role::Leader);
+    // The learner is the first to answer, and holds the whole log.
+    let index = c.node(2).log_len() as u64;
+    let answer = |index| AppendResponse {
+        term,
+        success: true,
+        index,
+    };
+    c.act(2, |node, world| node.on_message(world, 4, answer(index)));
+    assert_eq!(c.members(2), (vec![1, 2, 3], vec![4]), "too early");
+    c.act(2, |node, world| node.on_message(world, 1, answer(index)));
+    assert_eq!(c.members(2), (vec![1, 2, 3, 4], vec![]));
+}

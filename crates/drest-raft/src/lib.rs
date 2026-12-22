@@ -287,7 +287,15 @@ impl<D: Disk> RaftNode<D> {
     }
 
     /// Saves a snapshot of the state machine as of the last applied entry.
+    ///
+    /// Does nothing if the node does not know the members as of that entry:
+    /// one that joined and has not applied a configuration yet. It takes the
+    /// next snapshot instead.
     fn take_snapshot<C: Context<RaftMessage>>(&mut self, ctx: &mut C, term: u64) {
+        let configuration = self.state.configuration_at(self.last_applied).clone();
+        if configuration == Configuration::default() {
+            return;
+        }
         let snapshot = Snapshot {
             index: self.last_applied,
             term,
@@ -302,7 +310,7 @@ impl<D: Disk> RaftNode<D> {
                 .iter()
                 .map(|(&client, (seq, result))| (client, *seq, SavedResult::save(result)))
                 .collect(),
-            configuration: self.state.configuration_at(self.last_applied).clone(),
+            configuration,
         };
         self.state
             .save_snapshot(snapshot)
