@@ -20,3 +20,9 @@ Then open the address it prints. A run is ten simulated seconds, chosen by a num
 ## The stops
 
 1. [A lost write](01-a-lost-write.md): why copying data to other machines is not enough.
+2. [One leader, one order](02-one-leader-one-order.md): how nodes agree on what happened first.
+3. [When the leader dies](03-when-the-leader-dies.md): who takes over, and why nothing is lost.
+4. [What survives a power cut](04-what-survives-a-power-cut.md): what a node must remember, and what it may forget.
+5. [Reads and retries](05-reads-and-retries.md): never an old value, never the same write twice.
+6. [Changing the members](06-changing-the-members.md): adding and removing machines while it runs.
+7. [How do we know it is right?](07-how-do-we-know-it-is-right.md): the simulator, its judges, and breaking Raft yourself.

@@ -92,7 +92,7 @@ Three of four, since two is not more than half. So only one can fail, the same a
 
 <details><summary>Answer</summary>
 
-Not necessarily. Node 3 would have confirmed the copy, so the "ok" would be true: the value is on two nodes. But node 2 would still answer from its own old data. Writes need a rule, and reads need one too. Stop 2 starts from here.
+Not necessarily. Node 3 would have confirmed the copy, so the "ok" would be true: the value is on two nodes. But node 2 would still answer from its own old data. Writes need a rule, and reads need one too. Stop 5 comes back to reads.
 
 </details>
 
@@ -100,6 +100,8 @@ Not necessarily. Node 3 would have confirmed the copy, so the "ok" would be true
 
 <details><summary>Answer</summary>
 
-It cannot know. Maybe the write never arrived, or maybe it was stored and the answer was lost. All it can do is ask again, and then the cluster must take care not to apply the same write twice. A later stop comes back to this.
+It cannot know. Maybe the write never arrived, or maybe it was stored and the answer was lost. All it can do is ask again, and then the cluster must take care not to apply the same write twice. Stop 5 comes back to this.
 
 </details>
+
+Next: [one leader, one order](02-one-leader-one-order.md).
