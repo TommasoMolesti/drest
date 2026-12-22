@@ -1,6 +1,6 @@
 # Milestone 5b: membership changes
 
-**Status:** approved on 2026-12-21.
+**Status:** approved on 2026-12-21. Changed on 2026-12-22: the id of a removed node is never used again (see [Removed nodes](#removed-nodes)).
 
 The second half of milestone 5 (split from 5a by the maintainer on 2026-12-21).
 
@@ -19,7 +19,7 @@ Single-server changes, as in chapter 4 of Ongaro's thesis, with the correction h
 - A **configuration** is the set of **voters**, which vote and count for majorities, and the set of **learners**, which receive the log but neither vote nor count.
 - Configurations travel in the log as special entries. A node uses the latest configuration in its log, **whether or not it is committed**, from the moment it appends it. If that entry is later removed from its log, the node goes back to the previous one.
 - Snapshots also store the configuration as of their last entry.
-- The cluster starts with nodes 1, 2 and 3 as voters, written in their initial state. Nodes 4 and 5 exist but are not started; a node that joins starts with an empty disk and learns everything from the leader.
+- The cluster starts with nodes 1, 2 and 3 as voters, written in their initial state. Nodes with higher ids are started only when they join; a node that joins starts with an empty disk and learns everything from the leader.
 
 ### Changes, one at a time
 
@@ -30,6 +30,7 @@ Single-server changes, as in chapter 4 of Ongaro's thesis, with the correction h
   2. once the learner holds every entry the leader had committed when it was added (thesis section 4.2.1, simplified to one round), the leader makes it a voter.
   The request is answered when the second entry commits.
 - **Removing** a node, voter or learner, takes one configuration entry, and the request is answered when it commits.
+- An added node needs an id higher than that of every node that was ever a member. Configurations also carry the highest id used so far, and the leader refuses any other.
 - The cluster never has fewer than 3 or more than 5 voters: the leader refuses a change that would leave that range.
 
 ### A removed leader
@@ -38,14 +39,16 @@ A leader that removes itself keeps leading until that entry commits, without cou
 
 ### Removed nodes
 
-- Once a node is removed, the simulator stops it and wipes its disk. It may be added again later, as a new node with an empty disk.
+- Once a node is removed, the simulator stops it and wipes its disk. **Its id is never used again**: a machine that comes back joins as a new node, with a new id.
+  - Why: with its old id and an empty disk, it would have forgotten the votes it gave and the entries it said it had stored, while a member that missed its removal still counted it. With a network split, two leaders could both acknowledge writes, or an old leader could serve a stale read. The first version of this spec allowed it; the review of part 1 found the problem.
 - A removed node may not hear that it was removed: until the simulator stops it, it may time out and ask for votes. To keep it from disrupting the cluster, a node that has heard from a leader of its current term within the minimum election timeout (150 ms) **ignores requests for votes**: it does not raise its term and does not answer (thesis section 4.2.3).
 
 ### Simulator
 
-- Membership changes are a new kind of fault, chosen at random by the seed like crashes and network splits: about once a second, the simulator asks the node it believes to be the leader to add a node that is not a member, or to remove a member, chosen at random. It waits for the answer, or for a timeout, before asking for another change.
+- Membership changes are a new kind of fault, chosen at random by the seed like crashes and network splits: about once a second, the simulator asks the node it believes to be the leader to add a new node, with the next unused id, or to remove a member, chosen at random. It waits for the answer, or for a timeout, before asking for another change.
 - Clients send requests only to nodes the simulator believes to be members.
-- The trace header still lists every node that can ever exist, 1 to 5.
+- The trace header still lists every node that can exist in the run. With membership changes on, those are nodes 1 to 3 and one new id for each simulated second; once the simulator has used them all, it only removes nodes.
+- The simulator never starts an empty disk under an id that was used before. The leader's refusal alone is not enough: the empty node would already answer members that missed its removal.
 - Naive replication does not support membership changes; its runs keep a fixed cluster.
 
 ### Traces
@@ -78,7 +81,7 @@ The maintainer owns these; agents may not weaken them.
 
 - Only one change at a time; no joint consensus.
 - The learner catches up in a single round: a node far behind on a busy cluster may become a voter while still a little behind.
-- A node can only be added back with an empty disk.
+- A node that was removed can come back only with an empty disk and a new id.
 
 ## Out of scope
 
