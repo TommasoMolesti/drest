@@ -1,6 +1,6 @@
 # Architecture
 
-How Drest works **today**, after milestone 5a. Start here if you are new to the repository. No knowledge of Raft or LSM-trees is needed: terms are explained as they appear, and again in the [glossary](#glossary).
+How Drest works **today**, after milestone 5. To learn it step by step instead, with experiments, take the [guided tour](guide/README.md). No knowledge of Raft or LSM-trees is needed: terms are explained as they appear, and again in the [glossary](#glossary).
 
 The [milestone specs](milestones/) say what each step set out to build and are kept as they were approved, so a later one can replace part of an earlier one. The [ADRs](adr/) say why. This document describes the result; update it in the same pull request as any change that makes it wrong.
 

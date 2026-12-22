@@ -5,7 +5,7 @@
 
 **Drest** (*Deterministic REplicated STore*) is a distributed key-value store built entirely by LLM agents and tested by deterministic simulation.
 
-> Status: milestone 5a is done: the cluster runs Raft, with client sessions so retried operations apply once, snapshots that keep logs short, and reads that skip the log (ReadIndex). A deterministic simulator breaks it with crashes, power loss and network splits, and a linearizability checker finds no violation in thousands of seeds. A replication protocol that is wrong on purpose is kept to show that the simulator does find bugs; the visualizer runs both in the browser. A single node keeps its data on disk with an LSM-tree. Next: membership changes (milestone 5b).
+> Status: **beta**. A cluster runs Raft and survives crashes, power loss and network splits while nodes join and leave. It retries safely, keeps its logs short with snapshots and answers reads without the log. A linearizability checker finds no violation in thousands of simulated runs; a protocol that is wrong on purpose shows that the simulator does find bugs. It is a project to study, **not a database to use**: the cluster exists only inside the simulator, with no network server, and its data is not in the LSM-tree yet.
 
 ## What it is
 
@@ -18,7 +18,9 @@ The cluster runs only inside the simulator for now: there is no network server y
 
 ## Documentation
 
-Read [`docs/architecture.md`](docs/architecture.md) first: it explains how everything works today, from the crates to a write end to end, with a glossary. Then, as needed:
+**New here? Take the [guided tour](docs/guide/README.md)**: it teaches how Drest works by breaking it in the visualizer, one problem at a time.
+
+[`docs/architecture.md`](docs/architecture.md) is the reference: it explains how everything works today, from the crates to a write end to end, with a glossary. Then, as needed:
 
 | Document | What it answers |
 | --- | --- |
@@ -68,7 +70,7 @@ $ cargo run -p drest-sim -- --seeds 0..1000 --protocol naive
 $ cargo run -p drest-sim -- --seeds 0..1000 --membership
 ```
 
-The same seed always gives the same run, byte for byte. The visualizer runs the same simulator in the browser, compiled to WebAssembly, lets you pick the protocol, and can search for a seed that breaks a check (needs Node.js and `wasm-pack`, see [`web/README.md`](web/README.md)):
+The same seed always gives the same run, byte for byte. The visualizer runs the same simulator in the browser, compiled to WebAssembly, lets you pick the protocol and whether nodes join and leave, and can search for a seed that breaks a check (needs Node.js and `wasm-pack`, see [`web/README.md`](web/README.md)):
 
 ```console
 $ npm --prefix web ci
