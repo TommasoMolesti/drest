@@ -14,6 +14,13 @@ Each entry:
 ```
 
 
+## 2026-12-22: the Raft log trusted a damaged record length
+
+- **What went wrong:** in #26 the author agent gave the records of `raft.log` a checksum of the payload but none of the header, although the write-ahead log of the LSM-tree already had one for this very reason. A damaged length that pointed past the end of the file was taken for an interrupted write: the node opened without that record and all those after it, acknowledged entries and its vote included, and reported nothing. A tail of zero bytes, which some file systems leave after a power failure, was reported as corruption instead. The file's own documentation promised the opposite of both.
+- **How it was caught:** an agent reading the code to write `docs/architecture.md`. The review of #26 missed it, and no test could see it: the simulator never damages disks, and the only corruption test flipped one byte of a payload.
+- **Fix:** #42 (issue #41) adds the header checksum and the zero-tail rule, with tests that flip every byte before the last record and every byte of its header.
+- **Rule changed:** none. Lesson: a second file format with the same job starts from the first one's format and tests, and a corruption test flips every byte, not one.
+
 ## 2026-12-21: a milestone called done before its demo was checked
 
 - **What went wrong:** in #37 the author agent changed the README status to "milestone 5a is done", although the spec's "Done when" asks for the demo to work by hand in the visualizer and nobody had looked at the page: the in-app browser needed an approval that could not be given over Remote Control. The same pull request's demo test checked only that some reads were answered and some read heartbeats sent, which a Raft that still put reads in the log would also pass.

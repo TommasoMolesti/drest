@@ -222,7 +222,7 @@ Logs and SSTables take their numbers from one shared counter.
 
 ### Raft
 
-Every record is a 4-byte length, a 4-byte CRC32 and a JSON payload (`crates/drest-raft/src/log.rs`).
+Every record has the same 12-byte header as the LSM-tree's log (payload length, payload CRC32, header CRC32), then a JSON payload (`crates/drest-raft/src/log.rs`).
 
 | File | Content |
 | --- | --- |
@@ -239,7 +239,8 @@ The manifest, the snapshot and a shortened Raft log are never edited in place. A
 - Each Raft node keeps all its data in memory, and a snapshot is written and sent whole, whatever its size.
 - The members of a cluster are fixed for a run. [Milestone 5b](milestones/m5b-membership-changes.md) changes this.
 - Client sessions are never deleted.
-- The length of a record in `raft.log` has no checksum of its own, unlike in the LSM-tree's log. If damage makes a length point past the end of the file, the start mistakes that record for an interrupted write and drops it with everything after it, instead of reporting corruption. The simulator does not damage disks, so it does not cover this.
+- Damage to the payload of the very last record of `raft.log`, or records at its end overwritten with zeros, look the same as an interrupted write, so they are dropped without an error. The LSM-tree's log has the same limit.
+- After a power failure, a node can refuse to start, without losing data, if the file system leaves the first bytes of an interrupted write followed by zeros. Both logs recognize zeros only when they begin where a record would. The simulated disk never leaves zeros.
 - Only the leader answers reads.
 - There are no range scans, no transactions and no sharding.
 

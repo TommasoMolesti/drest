@@ -1,14 +1,25 @@
 //! What a Raft node keeps on disk: its current term, its vote, its log and
 //! its last snapshot.
 //!
-//! Term, vote and log live in one append-only file of records. Each record is a
-//! 4-byte length, a 4-byte CRC32 of the payload and the payload, JSON
-//! encoded. A change is appended and synced before the call returns, so a
-//! node never acts on state that a power loss could take back. On open, the
-//! records are replayed in order. A last record that is cut short or has a
-//! wrong checksum was never synced, so nobody acted on it: it is dropped and
-//! the file is cut there. A bad record anywhere else is corruption, and
-//! open fails instead of guessing.
+//! Term, vote and log live in one append-only file of records. A record is a
+//! 12-byte header followed by a payload, as in the write-ahead log of the
+//! LSM-tree:
+//!
+//! ```text
+//! payload length: u32 LE | payload CRC32: u32 LE | header CRC32: u32 LE
+//! payload: JSON
+//! ```
+//!
+//! The header has its own checksum, so a damaged length is detected instead
+//! of being mistaken for the end of the file.
+//!
+//! A change is appended and synced before the call returns, so a node never
+//! acts on state that a power loss could take back. On open, the records are
+//! replayed in order. A last record that is cut short or whose payload has a
+//! wrong checksum, or a run of zero bytes up to the end of the file (which
+//! some file systems leave after a power failure), was never synced, so
+//! nobody acted on it: it is dropped and the file is cut there. Any other
+//! damage is corruption, and open fails instead of guessing.
 //!
 //! The last snapshot lives in a second file, one record in the same format.
 //! Saving a snapshot replaces that file, then rewrites the log without the
@@ -27,7 +38,7 @@ pub const FILE: &str = "raft.log";
 /// The file that holds a node's last snapshot.
 pub const SNAPSHOT_FILE: &str = "raft.snapshot";
 
-const HEADER: usize = 8;
+const HEADER: usize = 12;
 
 /// One entry of the replicated log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,8 +476,11 @@ enum Decoded<T> {
 
 fn encode<T: Serialize>(record: &T, out: &mut Vec<u8>) {
     let payload = serde_json::to_vec(record).expect("records always serialize");
+    let start = out.len();
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    let header_crc = crc32fast::hash(&out[start..]);
+    out.extend_from_slice(&header_crc.to_le_bytes());
     out.extend_from_slice(&payload);
 }
 
@@ -477,6 +491,16 @@ fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Decoded<T> {
     }
     let len = u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes")) as usize;
     let crc = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
+    let header_crc = u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes"));
+    if crc32fast::hash(&bytes[..8]) != header_crc {
+        // Without a header to trust, only zeros up to the end can be told
+        // apart from damage.
+        return if bytes.iter().all(|&byte| byte == 0) {
+            Decoded::Torn
+        } else {
+            Decoded::Corrupt("header checksum mismatch".into())
+        };
+    }
     let end = HEADER + len;
     if bytes.len() < end {
         return Decoded::Torn;
@@ -556,17 +580,17 @@ mod tests {
 
     #[test]
     fn a_torn_last_record_is_dropped_and_cut_off() {
-        for keep in 1..HEADER + 20 {
+        let mut bytes = Vec::new();
+        encode(&Record::Append { entry: entry(1, 1) }, &mut bytes);
+        for keep in 1..bytes.len() {
             let mut disk = MemDisk::new();
             let mut state = DurableState::open(&mut disk).unwrap();
             state.set_vote(1, None).unwrap();
             drop(state);
             let synced = disk.file_len(FILE).unwrap();
             // A write that was never synced, cut short by a power loss.
-            let mut bytes = Vec::new();
-            encode(&Record::Append { entry: entry(1, 1) }, &mut bytes);
             disk.append(FILE, &bytes).unwrap();
-            disk.crash(|unsynced| keep.min(unsynced - 1));
+            disk.crash(|_| keep);
 
             let mut state = DurableState::open(&mut disk).unwrap();
             assert_eq!((state.term(), state.last_index()), (1, 0), "keep {keep}");
@@ -595,6 +619,88 @@ mod tests {
         disk.create(FILE).unwrap();
         disk.append(FILE, &bytes).unwrap();
         let error = DurableState::open(&mut disk).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// A log of three synced records, and the byte where the last starts.
+    fn three_records() -> (Vec<u8>, usize) {
+        let mut bytes = Vec::new();
+        encode(
+            &Record::Vote {
+                term: 1,
+                voted_for: None,
+            },
+            &mut bytes,
+        );
+        encode(&Record::Append { entry: entry(1, 1) }, &mut bytes);
+        let last = bytes.len();
+        encode(&Record::Append { entry: entry(1, 2) }, &mut bytes);
+        (bytes, last)
+    }
+
+    fn open_log(bytes: &[u8]) -> Result<DurableState<MemDisk>, StorageError> {
+        let mut disk = MemDisk::new();
+        disk.create(FILE).unwrap();
+        disk.append(FILE, bytes).unwrap();
+        disk.sync(FILE).unwrap();
+        DurableState::open(disk)
+    }
+
+    #[test]
+    fn any_damaged_byte_before_the_last_record_is_corruption() {
+        let (bytes, last) = three_records();
+        assert_eq!(open_log(&bytes).unwrap().last_index(), 2);
+        for offset in 0..last {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 0xff;
+            match open_log(&damaged) {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidData),
+                Ok(state) => panic!(
+                    "byte {offset}: opened with {} of 2 entries",
+                    state.last_index()
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_header_of_the_last_record_is_corruption() {
+        let (bytes, last) = three_records();
+        for offset in last..last + HEADER {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 0xff;
+            let error = open_log(&damaged).expect_err("a damaged header");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "byte {offset}");
+        }
+    }
+
+    #[test]
+    fn a_last_record_with_a_damaged_payload_is_dropped() {
+        let (bytes, last) = three_records();
+        for offset in last + HEADER..bytes.len() {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 0xff;
+            let mut state = open_log(&damaged).unwrap();
+            assert_eq!(state.last_index(), 1, "byte {offset}");
+            assert_eq!(disk_len(&mut state), last, "byte {offset}");
+        }
+    }
+
+    #[test]
+    fn a_zero_filled_tail_is_an_interrupted_write() {
+        let (bytes, _) = three_records();
+        for zeros in [1, HEADER, HEADER + 30] {
+            let mut padded = bytes.clone();
+            padded.resize(bytes.len() + zeros, 0);
+            let mut state = open_log(&padded).unwrap();
+            assert_eq!(state.last_index(), 2, "{zeros} zero bytes");
+            assert_eq!(disk_len(&mut state), bytes.len(), "{zeros} zero bytes");
+        }
+        // Zeros followed by data are not what an interrupted write leaves.
+        let mut padded = bytes.clone();
+        padded.resize(bytes.len() + HEADER, 0);
+        padded.push(1);
+        let error = open_log(&padded).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
